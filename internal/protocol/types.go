@@ -18,6 +18,11 @@ const (
 	MsgFileAccept   MsgType = 0x06
 	MsgFileChunk    MsgType = 0x07
 	MsgFileComplete MsgType = 0x08
+	// MsgHello opens the control stream after the Noise handshake and states
+	// whether the sender already trusts the peer.
+	MsgHello MsgType = 0x09
+	// MsgPairConfirm announces that the sender's user confirmed the SAS.
+	MsgPairConfirm MsgType = 0x0A
 )
 
 var msgTypeNames = map[MsgType]string{
@@ -29,6 +34,8 @@ var msgTypeNames = map[MsgType]string{
 	MsgFileAccept:   "FileAccept",
 	MsgFileChunk:    "FileChunk",
 	MsgFileComplete: "FileComplete",
+	MsgHello:        "Hello",
+	MsgPairConfirm:  "PairConfirm",
 }
 
 // Valid reports whether t is a message type known to this protocol version.

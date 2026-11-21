@@ -179,3 +179,14 @@ type FileComplete struct {
 	TransferID ID   `cbor:"1,keyasint"`
 	Hash       Hash `cbor:"2,keyasint"`
 }
+
+// Hello is the first control-stream message after the Noise handshake
+// (MsgHello). Trusted reports whether the sender already has the receiver in
+// its trusted peers; it is a statement about the sender's policy only.
+type Hello struct {
+	Trusted bool `cbor:"1,keyasint"`
+}
+
+// PairConfirm tells the peer that the sender's user verified the SAS and the
+// sender now trusts the peer (MsgPairConfirm).
+type PairConfirm struct{}

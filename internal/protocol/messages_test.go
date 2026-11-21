@@ -22,6 +22,9 @@ func TestMessagesCBORRoundTrip(t *testing.T) {
 		{"FileAccept", &FileAccept{TransferID: id, Offset: 4096}, &FileAccept{}},
 		{"FileChunk", &FileChunk{TransferID: id, Offset: 8192, Data: bytes.Repeat([]byte{1}, 512)}, &FileChunk{}},
 		{"FileComplete", &FileComplete{TransferID: id, Hash: hash}, &FileComplete{}},
+		{"Hello trusted", &Hello{Trusted: true}, &Hello{}},
+		{"Hello untrusted", &Hello{}, &Hello{}},
+		{"PairConfirm", &PairConfirm{}, &PairConfirm{}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
