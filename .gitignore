@@ -1,0 +1,12 @@
+# Build output
+/ghostlink
+/bin/
+*.exe
+*.test
+
+# Coverage / profiling
+*.out
+*.prof
+
+# Local Claude Code settings
+.claude/settings.local.json
