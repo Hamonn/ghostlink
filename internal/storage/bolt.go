@@ -13,8 +13,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/kita/ghostlink/internal/crypto"
-	"github.com/kita/ghostlink/internal/protocol"
+	"github.com/hamonn/ghostlink/internal/crypto"
+	"github.com/hamonn/ghostlink/internal/protocol"
 	"go.etcd.io/bbolt"
 	berrors "go.etcd.io/bbolt/errors"
 )

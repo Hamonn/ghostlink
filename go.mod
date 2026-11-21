@@ -1,4 +1,4 @@
-module github.com/kita/ghostlink
+module github.com/hamonn/ghostlink
 
 go 1.27.4
 

@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kita/ghostlink/internal/crypto"
-	"github.com/kita/ghostlink/internal/protocol"
+	"github.com/hamonn/ghostlink/internal/crypto"
+	"github.com/hamonn/ghostlink/internal/protocol"
 )
 
 // backends runs every contract test against each Store implementation.

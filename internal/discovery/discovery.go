@@ -15,8 +15,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/kita/ghostlink/internal/crypto"
-	"github.com/kita/ghostlink/internal/storage"
+	"github.com/hamonn/ghostlink/internal/crypto"
+	"github.com/hamonn/ghostlink/internal/storage"
 )
 
 const (

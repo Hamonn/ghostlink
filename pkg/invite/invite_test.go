@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/kita/ghostlink/internal/crypto"
+	"github.com/hamonn/ghostlink/internal/crypto"
 	"github.com/mr-tron/base58"
 )
 

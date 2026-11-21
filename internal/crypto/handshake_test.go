@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kita/ghostlink/internal/protocol"
+	"github.com/hamonn/ghostlink/internal/protocol"
 )
 
 type handshakeResult struct {

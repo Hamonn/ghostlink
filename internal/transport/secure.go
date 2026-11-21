@@ -11,8 +11,8 @@ import (
 	"math/big"
 	"time"
 
-	"github.com/kita/ghostlink/internal/crypto"
-	"github.com/kita/ghostlink/internal/protocol"
+	"github.com/hamonn/ghostlink/internal/crypto"
+	"github.com/hamonn/ghostlink/internal/protocol"
 	"github.com/quic-go/quic-go"
 )
 

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kita/ghostlink/internal/crypto"
+	"github.com/hamonn/ghostlink/internal/crypto"
 )
 
 // Real multicast DNS; run with: go test -tags integration ./internal/discovery

@@ -9,9 +9,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/kita/ghostlink/internal/crypto"
-	"github.com/kita/ghostlink/internal/protocol"
-	"github.com/kita/ghostlink/internal/storage"
+	"github.com/hamonn/ghostlink/internal/crypto"
+	"github.com/hamonn/ghostlink/internal/protocol"
+	"github.com/hamonn/ghostlink/internal/storage"
 	"github.com/quic-go/quic-go"
 )
 

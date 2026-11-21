@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kita/ghostlink/internal/crypto"
-	"github.com/kita/ghostlink/internal/storage"
+	"github.com/hamonn/ghostlink/internal/crypto"
+	"github.com/hamonn/ghostlink/internal/storage"
 )
 
 // fakeClock fires every timer immediately and records requested delays.

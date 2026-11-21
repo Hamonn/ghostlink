@@ -15,7 +15,7 @@ import (
 	"strings"
 
 	"github.com/fxamacker/cbor/v2"
-	"github.com/kita/ghostlink/internal/crypto"
+	"github.com/hamonn/ghostlink/internal/crypto"
 	"github.com/mr-tron/base58"
 	"golang.org/x/crypto/blake2b"
 )
