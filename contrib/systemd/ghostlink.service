@@ -1,0 +1,25 @@
+# systemd user unit for the GhostLink daemon.
+#
+#   install -Dm644 ghostlink.service ~/.config/systemd/user/ghostlink.service
+#   systemctl --user enable --now ghostlink
+#   ghostlink unlock          # the daemon starts locked
+#
+# To unlock automatically instead, store the passphrase in a 0600 file and
+# uncomment the Environment line (this trades security for convenience).
+[Unit]
+Description=GhostLink P2P daemon
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=%h/.local/bin/ghostlink daemon
+#Environment=GHOSTLINK_PASSPHRASE_FILE=%h/.config/ghostlink/passphrase
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=%h/.local/share/ghostlink %h/.config/ghostlink %t/ghostlink %h/Downloads
+
+[Install]
+WantedBy=default.target

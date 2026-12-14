@@ -1,0 +1,343 @@
+package daemon
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"io"
+	"log/slog"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"go.uber.org/goleak"
+
+	"github.com/hamonn/ghostlink/internal/config"
+	"github.com/hamonn/ghostlink/internal/crypto"
+	"github.com/hamonn/ghostlink/internal/ipc"
+)
+
+func TestMain(m *testing.M) {
+	goleak.VerifyTestMain(m)
+}
+
+const (
+	testPass    = "correct horse battery staple"
+	waitTimeout = 15 * time.Second
+)
+
+type homeEnv string
+
+func (h homeEnv) Getenv(k string) string {
+	if k == config.EnvHome {
+		return string(h)
+	}
+	return ""
+}
+func (homeEnv) UserHomeDir() (string, error)   { return "", errors.New("unused") }
+func (homeEnv) UserConfigDir() (string, error) { return "", errors.New("unused") }
+
+// newHome returns a short GHOSTLINK_HOME (socket paths must stay < 104 bytes).
+func newHome(t *testing.T, withIdentity bool) config.Paths {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "gld")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	paths, err := config.ResolvePaths(homeEnv(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if withIdentity {
+		id, err := crypto.GenerateIdentity(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := crypto.SaveIdentity(paths.Keystore, id, []byte(testPass), crypto.WithArgon2Params(1, 8*1024, 1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return paths
+}
+
+type testNode struct {
+	paths config.Paths
+	c     *ipc.Client
+	stop  func()
+}
+
+// start runs a daemon on loopback with mDNS off and returns a connected client.
+func start(t *testing.T, paths config.Paths) *testNode {
+	t.Helper()
+	cfg := config.Default(paths)
+	cfg.ListenAddr = "127.0.0.1:0"
+	cfg.MDNS = false
+	d, err := New(Options{
+		Paths:      paths,
+		Config:     cfg,
+		Logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
+		LocalAddrs: func() ([]Addr, error) { return nil, nil },
+	})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	ln, err := ipc.Listen(paths.Socket)
+	if err != nil {
+		t.Fatalf("Listen() error = %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- d.Run(ctx, ln) }()
+
+	c, err := ipc.Dial(context.Background(), paths.Socket)
+	if err != nil {
+		cancel()
+		t.Fatalf("Dial() error = %v", err)
+	}
+	stopped := false
+	n := &testNode{paths: paths, c: c}
+	n.stop = func() {
+		if stopped {
+			return
+		}
+		stopped = true
+		_ = c.Close()
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("Run() error = %v", err)
+		}
+	}
+	t.Cleanup(n.stop)
+	return n
+}
+
+func (n *testNode) call(t *testing.T, method string, params, result any) {
+	t.Helper()
+	if err := n.c.Call(context.Background(), method, params, result); err != nil {
+		t.Fatalf("%s error = %v", method, err)
+	}
+}
+
+func (n *testNode) unlock(t *testing.T) ipc.StatusResult {
+	t.Helper()
+	n.call(t, ipc.MethodUnlock, ipc.UnlockParams{Passphrase: []byte(testPass)}, nil)
+	var st ipc.StatusResult
+	n.call(t, ipc.MethodStatus, nil, &st)
+	return st
+}
+
+func (n *testNode) events(t *testing.T) <-chan ipc.Event {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	ev, err := ipc.Subscribe(ctx, n.paths.Socket)
+	if err != nil {
+		t.Fatalf("Subscribe() error = %v", err)
+	}
+	return ev
+}
+
+func waitEvent(t *testing.T, events <-chan ipc.Event, kind ipc.EventKind, peer string) ipc.Event {
+	t.Helper()
+	timeout := time.After(waitTimeout)
+	for {
+		select {
+		case ev, ok := <-events:
+			if !ok {
+				t.Fatalf("event stream closed while waiting for %v", kind)
+			}
+			if ev.Kind == kind && (peer == "" || ev.Peer == peer) {
+				return ev
+			}
+		case <-timeout:
+			t.Fatalf("timed out waiting for %v from %s", kind, peer)
+		}
+	}
+}
+
+func TestStatusWithoutIdentity(t *testing.T) {
+	n := start(t, newHome(t, false))
+
+	var st ipc.StatusResult
+	n.call(t, ipc.MethodStatus, nil, &st)
+	err := n.c.Call(context.Background(), ipc.MethodUnlock, ipc.UnlockParams{Passphrase: []byte("x")}, nil)
+
+	if st.Initialized || st.Unlocked {
+		t.Errorf("status = %+v, want uninitialised and locked", st)
+	}
+	if !errors.Is(err, ipc.ErrNotInitialized) {
+		t.Errorf("unlock error = %v, want ErrNotInitialized", err)
+	}
+}
+
+func TestLockedDaemonRefusesWorkUntilUnlocked(t *testing.T) {
+	n := start(t, newHome(t, true))
+	ctx := context.Background()
+
+	var st ipc.StatusResult
+	n.call(t, ipc.MethodStatus, nil, &st)
+	if !st.Initialized || st.Unlocked {
+		t.Fatalf("status = %+v, want initialised and locked", st)
+	}
+	for _, method := range []string{ipc.MethodInvite, ipc.MethodPeers} {
+		if err := n.c.Call(ctx, method, nil, nil); !errors.Is(err, ipc.ErrLocked) {
+			t.Errorf("%s while locked error = %v, want ErrLocked", method, err)
+		}
+	}
+	if err := n.c.Call(ctx, ipc.MethodUnlock, ipc.UnlockParams{Passphrase: []byte("wrong")}, nil); !errors.Is(err, ipc.ErrBadPassphrase) {
+		t.Errorf("unlock(wrong) error = %v, want ErrBadPassphrase", err)
+	}
+
+	st = n.unlock(t)
+
+	if !st.Unlocked || st.NodeID == "" || st.ListenAddr == "" {
+		t.Errorf("status after unlock = %+v", st)
+	}
+	if err := n.c.Call(ctx, ipc.MethodUnlock, ipc.UnlockParams{Passphrase: []byte(testPass)}, nil); !errors.Is(err, ipc.ErrAlreadyUnlocked) {
+		t.Errorf("second unlock error = %v, want ErrAlreadyUnlocked", err)
+	}
+}
+
+func TestUnknownMethod(t *testing.T) {
+	n := start(t, newHome(t, false))
+
+	err := n.c.Call(context.Background(), "frobnicate", nil, nil)
+
+	if !errors.Is(err, ipc.ErrUnknownMethod) {
+		t.Fatalf("error = %v, want ErrUnknownMethod", err)
+	}
+}
+
+// pair runs the full invite → SAS → confirm flow between a and b.
+func pair(t *testing.T, a, b *testNode, aStatus, bStatus ipc.StatusResult) {
+	t.Helper()
+	aEvents, bEvents := a.events(t), b.events(t)
+	var inv ipc.InviteResult
+	b.call(t, ipc.MethodInvite, nil, &inv)
+
+	var res ipc.PairResult
+	a.call(t, ipc.MethodPair, ipc.PairParams{Invite: inv.Invite, Addr: bStatus.ListenAddr}, &res)
+
+	if res.Peer != bStatus.NodeID || res.AlreadyTrusted {
+		t.Fatalf("pair result = %+v, want untrusted peer %s", res, bStatus.NodeID)
+	}
+	pending := waitEvent(t, bEvents, ipc.EventPeerPending, aStatus.NodeID)
+	if pending.SAS == nil || pending.SAS.Digits != res.SAS.Digits || strings.Join(pending.SAS.Words, " ") != strings.Join(res.SAS.Words, " ") {
+		t.Fatalf("SAS differs: a sees %+v, b sees %+v", res.SAS, pending.SAS)
+	}
+
+	a.call(t, ipc.MethodConfirm, ipc.PeerRef{Peer: res.Peer[:8], Alias: "bob"}, nil)
+	b.call(t, ipc.MethodConfirm, ipc.PeerRef{Peer: aStatus.NodeID, Alias: "alice"}, nil)
+
+	waitEvent(t, aEvents, ipc.EventPeerAuthenticated, bStatus.NodeID)
+	waitEvent(t, bEvents, ipc.EventPeerAuthenticated, aStatus.NodeID)
+}
+
+func TestPairingTrustsBothSidesAndSurvivesRestart(t *testing.T) {
+	a, b := start(t, newHome(t, true)), start(t, newHome(t, true))
+	aStatus, bStatus := a.unlock(t), b.unlock(t)
+
+	pair(t, a, b, aStatus, bStatus)
+
+	var peers ipc.PeersResult
+	a.call(t, ipc.MethodPeers, nil, &peers)
+	if len(peers.Trusted) != 1 || peers.Trusted[0].NodeID != bStatus.NodeID || peers.Trusted[0].Alias != "bob" || !peers.Trusted[0].Online {
+		t.Fatalf("a's peers = %+v, want online bob", peers)
+	}
+	if len(peers.Pending) != 0 {
+		t.Errorf("pending after pairing = %+v", peers.Pending)
+	}
+
+	// Restart a: it must reconnect to b on its own from the stored endpoint.
+	a.stop()
+	a = start(t, a.paths)
+	aEvents := a.events(t)
+	a.unlock(t)
+	waitEvent(t, aEvents, ipc.EventPeerAuthenticated, bStatus.NodeID)
+
+	var st ipc.StatusResult
+	a.call(t, ipc.MethodStatus, nil, &st)
+	if st.Peers != 1 || st.Online != 1 {
+		t.Errorf("status after restart = %+v, want 1 peer online", st)
+	}
+}
+
+func TestRevokeForgetsPeer(t *testing.T) {
+	a, b := start(t, newHome(t, true)), start(t, newHome(t, true))
+	aStatus, bStatus := a.unlock(t), b.unlock(t)
+	pair(t, a, b, aStatus, bStatus)
+
+	a.call(t, ipc.MethodRevoke, ipc.PeerRef{Peer: "bob"}, nil)
+
+	var peers ipc.PeersResult
+	a.call(t, ipc.MethodPeers, nil, &peers)
+	if len(peers.Trusted) != 0 {
+		t.Fatalf("peers after revoke = %+v", peers.Trusted)
+	}
+}
+
+func TestPairRejectsWrongNodeAtAddress(t *testing.T) {
+	a, b, c := start(t, newHome(t, true)), start(t, newHome(t, true)), start(t, newHome(t, true))
+	a.unlock(t)
+	bStatus := b.unlock(t)
+	c.unlock(t)
+	var cInvite ipc.InviteResult
+	c.call(t, ipc.MethodInvite, nil, &cInvite)
+
+	err := a.c.Call(context.Background(), ipc.MethodPair, ipc.PairParams{Invite: cInvite.Invite, Addr: bStatus.ListenAddr}, nil)
+
+	if !errors.Is(err, ipc.ErrUnexpectedPeer) {
+		t.Fatalf("pair error = %v, want ErrUnexpectedPeer", err)
+	}
+}
+
+func TestPairRejectsBadInput(t *testing.T) {
+	a := start(t, newHome(t, true))
+	aStatus := a.unlock(t)
+	var own ipc.InviteResult
+	a.call(t, ipc.MethodInvite, nil, &own)
+
+	tests := []struct {
+		name   string
+		params ipc.PairParams
+		want   error
+	}{
+		{"garbage invite", ipc.PairParams{Invite: "ghostlink://v1/nope"}, ipc.ErrBadRequest},
+		{"own invite", ipc.PairParams{Invite: own.Invite, Addr: aStatus.ListenAddr}, ipc.ErrBadRequest},
+		{"bad addr", ipc.PairParams{Invite: own.Invite, Addr: "nowhere"}, ipc.ErrBadRequest},
+		{"no addresses", ipc.PairParams{Invite: own.Invite}, ipc.ErrBadRequest},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := a.c.Call(context.Background(), ipc.MethodPair, tt.params, nil)
+			if !errors.Is(err, tt.want) {
+				t.Fatalf("pair error = %v, want %v", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestRejectEndsPendingPairing(t *testing.T) {
+	a, b := start(t, newHome(t, true)), start(t, newHome(t, true))
+	aStatus, bStatus := a.unlock(t), b.unlock(t)
+	bEvents := b.events(t)
+	var inv ipc.InviteResult
+	b.call(t, ipc.MethodInvite, nil, &inv)
+	a.call(t, ipc.MethodPair, ipc.PairParams{Invite: inv.Invite, Addr: bStatus.ListenAddr}, nil)
+	waitEvent(t, bEvents, ipc.EventPeerPending, aStatus.NodeID)
+
+	b.call(t, ipc.MethodReject, ipc.PeerRef{Peer: aStatus.NodeID}, nil)
+
+	waitEvent(t, bEvents, ipc.EventPeerDisconnected, aStatus.NodeID)
+	var peers ipc.PeersResult
+	b.call(t, ipc.MethodPeers, nil, &peers)
+	if len(peers.Pending) != 0 || len(peers.Trusted) != 0 {
+		t.Fatalf("peers after reject = %+v", peers)
+	}
+	err := b.c.Call(context.Background(), ipc.MethodConfirm, ipc.PeerRef{Peer: aStatus.NodeID}, nil)
+	if !errors.Is(err, ipc.ErrNotFound) {
+		t.Fatalf("confirm after reject error = %v, want ErrNotFound", err)
+	}
+}

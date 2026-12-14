@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  launchd agent for the GhostLink daemon (macOS).
+
+    cp com.github.hamonn.ghostlink.plist ~/Library/LaunchAgents/
+    launchctl load ~/Library/LaunchAgents/com.github.hamonn.ghostlink.plist
+    ghostlink unlock        # the daemon starts locked
+
+  Adjust the binary path below if ghostlink is not in /usr/local/bin.
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.github.hamonn.ghostlink</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/ghostlink</string>
+    <string>daemon</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>StandardErrorPath</key>
+  <string>/tmp/ghostlink.log</string>
+</dict>
+</plist>

@@ -1,0 +1,161 @@
+// Package ipc is the local control channel between the GhostLink daemon and
+// its clients (CLI, TUI). Messages are length-prefixed CBOR over a Unix
+// domain socket that only the owning user can reach (0700 dir, 0600 socket).
+//
+// A connection carries sequential request/response pairs. Calling the
+// "subscribe" method turns the connection into a one-way event stream.
+package ipc
+
+import (
+	"errors"
+	"time"
+)
+
+// Method names understood by the daemon.
+const (
+	MethodStatus    = "status"
+	MethodUnlock    = "unlock"
+	MethodInvite    = "invite"
+	MethodPair      = "pair"
+	MethodConfirm   = "confirm"
+	MethodReject    = "reject"
+	MethodPeers     = "peers"
+	MethodRevoke    = "revoke"
+	MethodSubscribe = "subscribe" // handled by Server itself
+)
+
+// Error is a failure reported by the daemon. Errors compare equal (errors.Is)
+// when their codes match, so clients can test against the sentinels below.
+type Error struct {
+	Code    string `cbor:"1,keyasint"`
+	Message string `cbor:"2,keyasint,omitempty"`
+}
+
+func (e *Error) Error() string {
+	if e.Message != "" {
+		return e.Message
+	}
+	return "ghostlink: " + e.Code
+}
+
+// Is matches any *Error with the same code.
+func (e *Error) Is(target error) bool {
+	t, ok := target.(*Error)
+	return ok && t.Code == e.Code
+}
+
+// Errors the daemon reports to clients. Daemon code wraps these (fmt.Errorf
+// with %w) to add context; any other error is reported as ErrInternal with
+// its text withheld.
+var (
+	ErrLocked          = &Error{Code: "locked", Message: "identity is locked (run `ghostlink unlock`)"}
+	ErrNotInitialized  = &Error{Code: "not_initialized", Message: "no identity yet (run `ghostlink init`)"}
+	ErrAlreadyUnlocked = &Error{Code: "already_unlocked", Message: "identity is already unlocked"}
+	ErrBadPassphrase   = &Error{Code: "bad_passphrase", Message: "wrong passphrase or corrupted keystore"}
+	ErrBadRequest      = &Error{Code: "bad_request", Message: "bad request"}
+	ErrUnknownMethod   = &Error{Code: "unknown_method", Message: "unknown method"}
+	ErrNotFound        = &Error{Code: "not_found", Message: "peer not found"}
+	ErrAmbiguous       = &Error{Code: "ambiguous", Message: "peer reference matches several peers"}
+	ErrUnreachable     = &Error{Code: "unreachable", Message: "peer unreachable"}
+	ErrUnexpectedPeer  = &Error{Code: "unexpected_peer", Message: "a different node answered at the invite's address"}
+	ErrInternal        = &Error{Code: "internal", Message: "internal daemon error (see daemon log)"}
+)
+
+// Local (client-side) failures.
+var (
+	ErrNotRunning      = errors.New("ipc: daemon is not running (start it with `ghostlink daemon`)")
+	ErrAlreadyRunning  = errors.New("ipc: another daemon is already listening on the socket")
+	ErrMessageTooLarge = errors.New("ipc: message exceeds size limit")
+	errProtocol        = errors.New("ipc: protocol violation")
+)
+
+// SASInfo is a short authentication string to compare between devices.
+type SASInfo struct {
+	Digits string   `cbor:"1,keyasint"`
+	Words  []string `cbor:"2,keyasint"`
+}
+
+// EventKind classifies an Event.
+type EventKind string
+
+const (
+	EventPeerPending       EventKind = "peer_pending"
+	EventPeerAuthenticated EventKind = "peer_authenticated"
+	EventPeerDisconnected  EventKind = "peer_disconnected"
+	EventUnlocked          EventKind = "unlocked"
+)
+
+// Event is pushed to subscribers.
+type Event struct {
+	Kind   EventKind `cbor:"1,keyasint"`
+	Peer   string    `cbor:"2,keyasint,omitempty"`
+	Alias  string    `cbor:"3,keyasint,omitempty"`
+	Remote string    `cbor:"4,keyasint,omitempty"`
+	SAS    *SASInfo  `cbor:"5,keyasint,omitempty"`
+}
+
+// StatusResult answers MethodStatus.
+type StatusResult struct {
+	Initialized bool   `cbor:"1,keyasint"`
+	Unlocked    bool   `cbor:"2,keyasint"`
+	NodeID      string `cbor:"3,keyasint,omitempty"`
+	ListenAddr  string `cbor:"4,keyasint,omitempty"`
+	Peers       int    `cbor:"5,keyasint"`
+	Online      int    `cbor:"6,keyasint"`
+	Pending     int    `cbor:"7,keyasint"`
+}
+
+// UnlockParams carries the keystore passphrase. The daemon wipes it after use
+// and never logs it.
+type UnlockParams struct {
+	Passphrase []byte `cbor:"1,keyasint"`
+}
+
+// InviteResult answers MethodInvite.
+type InviteResult struct {
+	Invite string `cbor:"1,keyasint"`
+}
+
+// PairParams starts pairing with the node behind an invite. Addr optionally
+// overrides the invite's addresses (e.g. a VPN or loopback address).
+type PairParams struct {
+	Invite string `cbor:"1,keyasint"`
+	Addr   string `cbor:"2,keyasint,omitempty"`
+}
+
+// PairResult reports the connected peer and the SAS to compare.
+type PairResult struct {
+	Peer           string  `cbor:"1,keyasint"`
+	Remote         string  `cbor:"2,keyasint"`
+	SAS            SASInfo `cbor:"3,keyasint"`
+	AlreadyTrusted bool    `cbor:"4,keyasint"`
+}
+
+// PeerRef names a peer by full NodeID, unique NodeID prefix or alias.
+type PeerRef struct {
+	Peer  string `cbor:"1,keyasint"`
+	Alias string `cbor:"2,keyasint,omitempty"` // MethodConfirm only
+}
+
+// PeerInfo describes a trusted peer.
+type PeerInfo struct {
+	NodeID     string    `cbor:"1,keyasint"`
+	Alias      string    `cbor:"2,keyasint,omitempty"`
+	Online     bool      `cbor:"3,keyasint"`
+	VerifiedAt time.Time `cbor:"4,keyasint"`
+	LastSeen   time.Time `cbor:"5,keyasint,omitempty"`
+	Endpoints  []string  `cbor:"6,keyasint,omitempty"`
+}
+
+// PendingInfo describes a connected peer awaiting SAS confirmation.
+type PendingInfo struct {
+	NodeID string  `cbor:"1,keyasint"`
+	Remote string  `cbor:"2,keyasint"`
+	SAS    SASInfo `cbor:"3,keyasint"`
+}
+
+// PeersResult answers MethodPeers.
+type PeersResult struct {
+	Trusted []PeerInfo    `cbor:"1,keyasint,omitempty"`
+	Pending []PendingInfo `cbor:"2,keyasint,omitempty"`
+}

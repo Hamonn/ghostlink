@@ -1,0 +1,361 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"go.uber.org/goleak"
+
+	"github.com/hamonn/ghostlink/internal/config"
+	"github.com/hamonn/ghostlink/internal/crypto"
+)
+
+func TestMain(m *testing.M) {
+	goleak.VerifyTestMain(m)
+}
+
+const (
+	pass        = "passphrase-123"
+	waitTimeout = 20 * time.Second
+)
+
+type mapEnv map[string]string
+
+func (e mapEnv) Getenv(k string) string       { return e[k] }
+func (mapEnv) UserHomeDir() (string, error)   { return "", errors.New("unused") }
+func (mapEnv) UserConfigDir() (string, error) { return "", errors.New("unused") }
+
+// lockedBuffer is a goroutine-safe output sink (daemons log concurrently).
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+type result struct {
+	out, err string
+	code     int
+}
+
+func cli(ctx context.Context, env mapEnv, stdin string, args ...string) result {
+	var out, errOut lockedBuffer
+	a := newApp(strings.NewReader(stdin), &out, &errOut, env)
+	a.kdfOpts = []crypto.KeystoreOption{crypto.WithArgon2Params(1, 8*1024, 1)}
+	code := run(ctx, args, a)
+	return result{out: out.String(), err: errOut.String(), code: code}
+}
+
+// newHome creates a short GHOSTLINK_HOME with a loopback, mDNS-free config.
+func newHome(t *testing.T) mapEnv {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "glcli")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	cfg := "listen_addr: \"127.0.0.1:0\"\nmdns: false\nlog_level: error\n"
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return mapEnv{config.EnvHome: dir}
+}
+
+func mustCLI(t *testing.T, env mapEnv, stdin string, args ...string) string {
+	t.Helper()
+	r := cli(context.Background(), env, stdin, args...)
+	if r.code != 0 {
+		t.Fatalf("ghostlink %v: exit %d\nstdout: %s\nstderr: %s", args, r.code, r.out, r.err)
+	}
+	return r.out
+}
+
+// startDaemon runs `ghostlink daemon` until the test ends.
+func startDaemon(t *testing.T, env mapEnv) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan result, 1)
+	go func() { done <- cli(ctx, env, "", "daemon") }()
+	t.Cleanup(func() {
+		cancel()
+		if r := <-done; r.code != 0 {
+			t.Errorf("daemon exit %d: %s", r.code, r.err)
+		}
+	})
+	eventually(t, func() bool { return cli(context.Background(), env, "", "status").code == 0 })
+}
+
+func eventually(t *testing.T, ok func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(waitTimeout)
+	for !ok() {
+		if time.Now().After(deadline) {
+			t.Fatal("condition not met in time")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+var listenRe = regexp.MustCompile(`Listening: (\S+)`)
+
+func lastField(s string) string {
+	f := strings.Fields(s)
+	return f[len(f)-1]
+}
+
+func TestPairTwoDevicesThroughTheCLI(t *testing.T) {
+	a, b := newHome(t), newHome(t)
+	for _, env := range []mapEnv{a, b} {
+		mustCLI(t, env, pass+"\n"+pass+"\n", "init")
+		startDaemon(t, env)
+		if out := mustCLI(t, env, "", "status"); !strings.Contains(out, "Locked") {
+			t.Fatalf("status before unlock = %q", out)
+		}
+		mustCLI(t, env, pass+"\n", "unlock")
+	}
+	bAddr := listenRe.FindStringSubmatch(mustCLI(t, b, "", "status"))
+	if bAddr == nil {
+		t.Fatal("status does not show the listen address")
+	}
+	inv := lastField(mustCLI(t, b, "", "invite", "--qr=false"))
+
+	pairDone := make(chan result, 1)
+	go func() {
+		pairDone <- cli(context.Background(), a, "y\n", "pair", inv, "--addr", bAddr[1], "--alias", "bob")
+	}()
+	eventually(t, func() bool { return cli(context.Background(), b, "y\n", "accept", "--alias", "alice").code == 0 })
+
+	r := <-pairDone
+	if r.code != 0 || !strings.Contains(r.out, "Paired with") {
+		t.Fatalf("pair: exit %d\nstdout: %s\nstderr: %s", r.code, r.out, r.err)
+	}
+	if out := mustCLI(t, a, "", "peers"); !strings.Contains(out, "online") || !strings.Contains(out, "bob") {
+		t.Fatalf("a's peers = %q, want online bob", out)
+	}
+	mustCLI(t, a, "", "revoke", "bob")
+	if out := mustCLI(t, a, "", "peers"); !strings.Contains(out, "No peers yet") {
+		t.Fatalf("peers after revoke = %q", out)
+	}
+}
+
+func TestPairAnsweringNoRejects(t *testing.T) {
+	a, b := newHome(t), newHome(t)
+	for _, env := range []mapEnv{a, b} {
+		mustCLI(t, env, pass+"\n"+pass+"\n", "init")
+		startDaemon(t, env)
+		mustCLI(t, env, pass+"\n", "unlock")
+	}
+	bAddr := listenRe.FindStringSubmatch(mustCLI(t, b, "", "status"))[1]
+	inv := lastField(mustCLI(t, b, "", "invite", "--qr=false"))
+
+	r := cli(context.Background(), a, "n\n", "pair", inv, "--addr", bAddr)
+
+	if r.code == 0 || !strings.Contains(r.err, "did not match") {
+		t.Fatalf("pair answered no: exit %d, stderr %q", r.code, r.err)
+	}
+	if out := mustCLI(t, a, "", "peers"); !strings.Contains(out, "No peers yet") {
+		t.Fatalf("peers after rejecting = %q", out)
+	}
+}
+
+func TestInviteWithQR(t *testing.T) {
+	env := newHome(t)
+	mustCLI(t, env, pass+"\n"+pass+"\n", "init")
+	startDaemon(t, env)
+	mustCLI(t, env, pass+"\n", "unlock")
+
+	out := mustCLI(t, env, "", "invite")
+
+	if !strings.Contains(out, "▀") && !strings.Contains(out, "█") {
+		t.Errorf("invite output has no QR block characters:\n%s", out)
+	}
+	if !strings.HasPrefix(lastField(out), "ghostlink://") {
+		t.Errorf("invite string missing: %q", lastField(out))
+	}
+}
+
+func TestInitValidation(t *testing.T) {
+	tests := []struct {
+		name  string
+		stdin string
+		want  string
+	}{
+		{"too short", "short\n", "at least"},
+		{"mismatch", pass + "\nsomething-else\n", "do not match"},
+		{"no input", "", "read input"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := cli(context.Background(), newHome(t), tt.stdin, "init")
+			if r.code == 0 || !strings.Contains(r.err, tt.want) {
+				t.Fatalf("init exit %d, stderr %q, want error containing %q", r.code, r.err, tt.want)
+			}
+		})
+	}
+}
+
+func TestInitRefusesToOverwrite(t *testing.T) {
+	env := newHome(t)
+	mustCLI(t, env, pass+"\n"+pass+"\n", "init")
+
+	r := cli(context.Background(), env, pass+"\n"+pass+"\n", "init")
+
+	if r.code == 0 || !strings.Contains(r.err, "already exists") {
+		t.Fatalf("second init: exit %d, stderr %q", r.code, r.err)
+	}
+}
+
+func TestDaemonUnlocksFromPassphraseFile(t *testing.T) {
+	env := newHome(t)
+	mustCLI(t, env, pass+"\n"+pass+"\n", "init")
+	pwFile := filepath.Join(env[config.EnvHome], "pw")
+	if err := os.WriteFile(pwFile, []byte(pass+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env[EnvPassphraseFile] = pwFile
+
+	startDaemon(t, env)
+
+	if out := mustCLI(t, env, "", "status"); !strings.Contains(out, "Node ID") {
+		t.Fatalf("status = %q, want unlocked", out)
+	}
+}
+
+func TestPassphraseFileMustBePrivate(t *testing.T) {
+	env := newHome(t)
+	pwFile := filepath.Join(env[config.EnvHome], "pw")
+	if err := os.WriteFile(pwFile, []byte(pass), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	env[EnvPassphraseFile] = pwFile
+
+	r := cli(context.Background(), env, "", "init")
+
+	if r.code == 0 || !strings.Contains(r.err, "readable by others") {
+		t.Fatalf("init with world-readable passphrase file: exit %d, stderr %q", r.code, r.err)
+	}
+}
+
+func TestClientCommandsWithoutDaemon(t *testing.T) {
+	env := newHome(t)
+	for _, args := range [][]string{{"status"}, {"peers"}, {"invite"}, {"events"}, {"unlock"}} {
+		r := cli(context.Background(), env, pass+"\n", args...)
+		if r.code == 0 || !strings.Contains(r.err, "not running") {
+			t.Errorf("%v: exit %d, stderr %q, want daemon-not-running error", args, r.code, r.err)
+		}
+	}
+}
+
+func TestStatusStates(t *testing.T) {
+	env := newHome(t)
+	startDaemon(t, env)
+
+	if out := mustCLI(t, env, "", "status"); !strings.Contains(out, "No identity") {
+		t.Fatalf("status without identity = %q", out)
+	}
+	r := cli(context.Background(), env, "wrong-pass\n", "unlock")
+	if r.code == 0 || !strings.Contains(r.err, "init") {
+		t.Fatalf("unlock without identity: exit %d, stderr %q", r.code, r.err)
+	}
+}
+
+func TestAcceptWithNothingPending(t *testing.T) {
+	env := newHome(t)
+	mustCLI(t, env, pass+"\n"+pass+"\n", "init")
+	startDaemon(t, env)
+	mustCLI(t, env, pass+"\n", "unlock")
+
+	r := cli(context.Background(), env, "y\n", "accept")
+
+	if r.code == 0 || !strings.Contains(r.err, "no device is waiting") {
+		t.Fatalf("accept: exit %d, stderr %q", r.code, r.err)
+	}
+}
+
+func TestEventsStopsOnCancel(t *testing.T) {
+	env := newHome(t)
+	startDaemon(t, env)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan result, 1)
+	go func() { done <- cli(ctx, env, "", "events") }()
+
+	time.Sleep(100 * time.Millisecond)
+	cancel()
+
+	select {
+	case r := <-done:
+		if r.code != 0 {
+			t.Fatalf("events exit %d: %s", r.code, r.err)
+		}
+	case <-time.After(waitTimeout):
+		t.Fatal("events did not stop")
+	}
+}
+
+func TestReceiverRejectsPendingPairing(t *testing.T) {
+	a, b := newHome(t), newHome(t)
+	for _, env := range []mapEnv{a, b} {
+		mustCLI(t, env, pass+"\n"+pass+"\n", "init")
+		startDaemon(t, env)
+		mustCLI(t, env, pass+"\n", "unlock")
+	}
+	bAddr := listenRe.FindStringSubmatch(mustCLI(t, b, "", "status"))[1]
+	inv := lastField(mustCLI(t, b, "", "invite", "--qr=false"))
+	pairDone := make(chan result, 1)
+	go func() { pairDone <- cli(context.Background(), a, "y\n", "pair", inv, "--addr", bAddr) }()
+
+	var pendingID string
+	eventually(t, func() bool {
+		out := mustCLI(t, b, "", "peers")
+		for _, line := range strings.Split(out, "\n") {
+			if f := strings.Fields(line); len(f) >= 3 && f[0] == "pending" {
+				pendingID = f[2]
+				return true
+			}
+		}
+		return false
+	})
+	mustCLI(t, b, "", "reject", pendingID[:8])
+
+	r := <-pairDone
+	if r.code == 0 || !strings.Contains(r.err, "rejected or dropped") {
+		t.Fatalf("pair after remote reject: exit %d, stderr %q", r.code, r.err)
+	}
+}
+
+func TestHomeFlagOverridesEnvironment(t *testing.T) {
+	home := newHome(t)[config.EnvHome]
+
+	mustCLI(t, mapEnv{}, pass+"\n"+pass+"\n", "--home", home, "init")
+
+	if _, err := os.Stat(filepath.Join(home, "identity.key")); err != nil {
+		t.Fatalf("keystore not created under --home: %v", err)
+	}
+}
+
+func TestFormattingHelpers(t *testing.T) {
+	if orDash("") != "-" || orDash("x") != "x" {
+		t.Error("orDash")
+	}
+	if lastSeen(time.Time{}) != "never" || lastSeen(time.Unix(0, 0)) == "never" {
+		t.Error("lastSeen")
+	}
+}
