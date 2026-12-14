@@ -2,10 +2,13 @@ package daemon
 
 import (
 	"context"
+	"encoding/hex"
 	"fmt"
 	"log/slog"
 	"sync"
+	"time"
 
+	"github.com/hamonn/ghostlink/internal/chat"
 	"github.com/hamonn/ghostlink/internal/crypto"
 	"github.com/hamonn/ghostlink/internal/discovery"
 	"github.com/hamonn/ghostlink/internal/ipc"
@@ -21,7 +24,9 @@ type node struct {
 	tr    *transport.Transport
 	hub   *hub
 	log   *slog.Logger
+	chat  *chat.Service
 
+	ctx    context.Context // ends when the node closes
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
@@ -38,22 +43,28 @@ func startNode(id *crypto.Identity, opts Options, h *hub, log *slog.Logger) (*no
 	if err != nil {
 		return nil, err
 	}
+	ctx, cancel := context.WithCancel(context.Background())
+	n := &node{
+		self: id.NodeID(), id: id, store: store, hub: h, log: log,
+		ctx: ctx, cancel: cancel, pending: make(map[crypto.NodeID]*transport.Session),
+	}
+	n.chat = chat.New(chat.Config{Store: store.Chat, Notify: n.onChat, Logger: log})
+	// Session handlers start from the transport's hook, not from the event
+	// channel, which drops events when full. runSession needs only ctx, wg
+	// and chat, all set above.
 	tr, err := transport.New(transport.Config{
-		Identity:   id,
-		Peers:      store.Peers,
-		ListenAddr: opts.Config.ListenAddr,
-		Logger:     log,
+		Identity:        id,
+		Peers:           store.Peers,
+		ListenAddr:      opts.Config.ListenAddr,
+		Logger:          log,
+		OnAuthenticated: n.runSession,
 	})
 	if err != nil {
+		cancel()
 		_ = store.Close()
 		return nil, err
 	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	n := &node{
-		self: id.NodeID(), id: id, store: store, tr: tr, hub: h, log: log,
-		cancel: cancel, pending: make(map[crypto.NodeID]*transport.Session),
-	}
+	n.tr = tr
 	n.wg.Go(n.pump)
 	if opts.Config.MDNSEnabled() {
 		n.startDiscovery(ctx)
@@ -178,4 +189,115 @@ func (n *node) status(st ipc.StatusResult) (ipc.StatusResult, error) {
 
 func sasInfo(s crypto.SAS) ipc.SASInfo {
 	return ipc.SASInfo{Digits: s.Digits, Words: append([]string(nil), s.Words[:]...)}
+}
+
+// Chat link retry policy while the session itself is still up: back off
+// from chatRetryMin to chatRetryMax; a link that stayed up for chatStable
+// resets the delay.
+const (
+	chatRetryMin = 2 * time.Second
+	chatRetryMax = time.Minute
+	chatStable   = 30 * time.Second
+)
+
+// runSession serves an authenticated session until it ends: it dispatches
+// the peer's inbound streams and keeps an outgoing chat link open.
+func (n *node) runSession(s *transport.Session) {
+	ctx, cancel := context.WithCancel(n.ctx)
+	n.wg.Go(func() {
+		defer cancel()
+		select {
+		case <-s.Done():
+		case <-ctx.Done():
+		}
+	})
+	n.wg.Go(func() { n.acceptStreams(ctx, s) })
+	n.wg.Go(func() { n.chatLink(ctx, s) })
+}
+
+func (n *node) acceptStreams(ctx context.Context, s *transport.Session) {
+	peer := s.Peer()
+	for {
+		st, err := s.AcceptStream(ctx)
+		if err != nil {
+			return
+		}
+		switch st.Kind {
+		case transport.StreamChat:
+			n.wg.Go(func() {
+				if err := n.chat.Serve(ctx, peer, st); err != nil {
+					n.log.Debug("chat stream ended", "peer", peer.String(), "err", err)
+				}
+			})
+		default:
+			n.log.Debug("refusing unsupported stream", "peer", peer.String(), "kind", st.Kind.String())
+			_ = st.Close()
+		}
+	}
+}
+
+func (n *node) chatLink(ctx context.Context, s *transport.Session) {
+	peer := s.Peer()
+	open := func(ctx context.Context) (chat.Conn, error) {
+		st, err := s.OpenStream(ctx, transport.StreamChat)
+		if err != nil {
+			return nil, err
+		}
+		return st, nil
+	}
+	retry := time.NewTimer(0)
+	defer retry.Stop()
+	delay := chatRetryMin
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-retry.C:
+		}
+		started := time.Now()
+		err := n.chat.Run(ctx, peer, open)
+		if ctx.Err() != nil {
+			return
+		}
+		if time.Since(started) >= chatStable {
+			delay = chatRetryMin
+		}
+		n.log.Debug("chat link ended; retrying", "peer", peer.String(), "in", delay, "err", err)
+		retry.Reset(delay)
+		delay = min(delay*2, chatRetryMax)
+	}
+}
+
+// onChat publishes chat activity to ipc subscribers. Text goes only to the
+// local, owner-only socket; it is never logged.
+func (n *node) onChat(ev chat.Event) {
+	kind := ipc.EventChatStatus
+	if ev.Kind == chat.EventReceived {
+		kind = ipc.EventChatMessage
+	}
+	entry := chatEntry(ev.Message)
+	n.hub.publish(ipc.Event{Kind: kind, Peer: entry.Peer, Alias: n.alias(ev.Message.Peer), Chat: &entry})
+}
+
+func chatEntry(m storage.ChatMessage) ipc.ChatEntry {
+	dir := ipc.DirectionIn
+	if m.Direction == storage.Outgoing {
+		dir = ipc.DirectionOut
+	}
+	return ipc.ChatEntry{
+		ID: hex.EncodeToString(m.ID[:]), Peer: m.Peer.String(), Direction: dir,
+		Text: m.Text, SentAt: m.SentAt, Status: chatStatus(m.Status),
+	}
+}
+
+func chatStatus(s storage.ChatStatus) string {
+	switch s {
+	case storage.StatusPending:
+		return ipc.StatusPending
+	case storage.StatusSent:
+		return ipc.StatusSent
+	case storage.StatusDelivered:
+		return ipc.StatusDelivered
+	}
+	return ipc.StatusFailed
 }

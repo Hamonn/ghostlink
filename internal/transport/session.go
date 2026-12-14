@@ -256,6 +256,9 @@ func (s *Session) tryAuthenticateLocked() bool {
 
 func (s *Session) onAuthenticated() {
 	s.t.log.Info("peer authenticated", "peer", s.peer.String())
+	if hook := s.t.cfg.OnAuthenticated; hook != nil {
+		hook(s)
+	}
 	s.t.emit(Event{Kind: EventPeerAuthenticated, Peer: s.peer, Session: s})
 	s.t.mgr.ensureLoop(s.t.ctx, s.peer)
 }

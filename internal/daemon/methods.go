@@ -9,8 +9,10 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/hamonn/ghostlink/internal/chat"
 	"github.com/hamonn/ghostlink/internal/crypto"
 	"github.com/hamonn/ghostlink/internal/ipc"
+	"github.com/hamonn/ghostlink/internal/storage"
 	"github.com/hamonn/ghostlink/internal/transport"
 	"github.com/hamonn/ghostlink/pkg/invite"
 )
@@ -29,6 +31,18 @@ func (n *node) call(ctx context.Context, method string, params ipc.Params, local
 			return nil, err
 		}
 		return n.pair(ctx, p)
+	case ipc.MethodSend:
+		var p ipc.SendParams
+		if err := params.Decode(&p); err != nil {
+			return nil, err
+		}
+		return n.send(p)
+	case ipc.MethodHistory:
+		var p ipc.HistoryParams
+		if err := params.Decode(&p); err != nil {
+			return nil, err
+		}
+		return n.history(p)
 	}
 	var ref ipc.PeerRef
 	if err := params.Decode(&ref); err != nil {
@@ -184,19 +198,61 @@ func (n *node) resolvePending(ref string) (crypto.NodeID, *transport.Session, er
 }
 
 func (n *node) revoke(ref ipc.PeerRef) error {
+	id, err := n.resolveTrusted(ref.Peer)
+	if err != nil {
+		return err
+	}
+	return n.tr.RevokePeer(id)
+}
+
+func (n *node) resolveTrusted(ref string) (crypto.NodeID, error) {
 	peers, err := n.store.Peers.List()
 	if err != nil {
-		return fmt.Errorf("list peers: %w", err)
+		return crypto.NodeID{}, fmt.Errorf("list peers: %w", err)
 	}
 	cands := make([]candidate, 0, len(peers))
 	for _, p := range peers {
 		cands = append(cands, candidate{id: p.NodeID, alias: p.Alias})
 	}
-	id, err := resolvePeer(ref.Peer, cands)
+	return resolvePeer(ref, cands)
+}
+
+// defaultHistory is the page size when a client does not ask for one.
+const defaultHistory = 50
+
+func (n *node) send(p ipc.SendParams) (ipc.ChatEntry, error) {
+	id, err := n.resolveTrusted(p.Peer)
 	if err != nil {
-		return err
+		return ipc.ChatEntry{}, err
 	}
-	return n.tr.RevokePeer(id)
+	m, err := n.chat.Send(id, p.Text)
+	if errors.Is(err, chat.ErrInvalidText) || errors.Is(err, chat.ErrOutboxFull) {
+		return ipc.ChatEntry{}, fmt.Errorf("%w: %w", ipc.ErrBadRequest, err)
+	}
+	if err != nil {
+		return ipc.ChatEntry{}, err
+	}
+	return chatEntry(m), nil
+}
+
+func (n *node) history(p ipc.HistoryParams) (ipc.HistoryResult, error) {
+	id, err := n.resolveTrusted(p.Peer)
+	if err != nil {
+		return ipc.HistoryResult{}, err
+	}
+	limit := p.Limit
+	if limit <= 0 {
+		limit = defaultHistory
+	}
+	msgs, err := n.store.Chat.History(id, p.Before, min(limit, storage.MaxHistory))
+	if err != nil {
+		return ipc.HistoryResult{}, fmt.Errorf("read history: %w", err)
+	}
+	res := ipc.HistoryResult{Messages: make([]ipc.ChatEntry, 0, len(msgs))}
+	for _, m := range msgs {
+		res.Messages = append(res.Messages, chatEntry(m))
+	}
+	return res, nil
 }
 
 func (n *node) peers() (ipc.PeersResult, error) {

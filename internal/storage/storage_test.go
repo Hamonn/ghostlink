@@ -226,8 +226,8 @@ func TestChatStoreContract(t *testing.T) {
 				}
 			})
 			t.Run("update status", func(t *testing.T) {
-				if err := s.Chat.UpdateStatus(peerA, protocol.ID{2}, StatusDelivered); err != nil {
-					t.Fatalf("UpdateStatus() error = %v", err)
+				if changed, err := s.Chat.UpdateStatus(peerA, protocol.ID{2}, StatusDelivered); err != nil || !changed {
+					t.Fatalf("UpdateStatus() = %v, %v; want true, nil", changed, err)
 				}
 				got, _ := s.Chat.History(peerA, time.Time{}, 0)
 				if got[1].Status != StatusDelivered {
@@ -235,7 +235,7 @@ func TestChatStoreContract(t *testing.T) {
 				}
 			})
 			t.Run("update status of unknown message", func(t *testing.T) {
-				if err := s.Chat.UpdateStatus(peerA, protocol.ID{0x77}, StatusSent); !errors.Is(err, ErrNotFound) {
+				if _, err := s.Chat.UpdateStatus(peerA, protocol.ID{0x77}, StatusSent); !errors.Is(err, ErrNotFound) {
 					t.Fatalf("UpdateStatus() error = %v, want ErrNotFound", err)
 				}
 			})
@@ -424,5 +424,95 @@ func TestCloseIsIdempotent(t *testing.T) {
 	}
 	if err := s.Close(); err != nil {
 		t.Fatalf("second Close() error = %v", err)
+	}
+}
+
+func TestChatStatusIsMonotonicAndOutgoingOnly(t *testing.T) {
+	for name, open := range backends(t) {
+		t.Run(name, func(t *testing.T) {
+			s := open(t)
+			out := chatMsg(peerA, 1, t0, "out")
+			in := chatMsg(peerA, 2, t0.Add(time.Second), "in")
+			in.Direction, in.Status = Incoming, StatusDelivered
+			for _, m := range []ChatMessage{out, in} {
+				if err := s.Chat.Append(m); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			steps := []struct {
+				name        string
+				id          byte
+				status      ChatStatus
+				wantChanged bool
+				wantErr     error
+			}{
+				{"pending to sent", 1, StatusSent, true, nil},
+				{"sent again", 1, StatusSent, false, nil},
+				{"sent to delivered", 1, StatusDelivered, true, nil},
+				{"delivered back to sent", 1, StatusSent, false, nil},
+				{"delivered again", 1, StatusDelivered, false, nil},
+				{"incoming message", 2, StatusSent, false, ErrNotFound},
+			}
+			for _, st := range steps {
+				changed, err := s.Chat.UpdateStatus(peerA, protocol.ID{st.id}, st.status)
+				if changed != st.wantChanged || !errors.Is(err, st.wantErr) {
+					t.Errorf("%s: UpdateStatus() = %v, %v; want %v, %v", st.name, changed, err, st.wantChanged, st.wantErr)
+				}
+			}
+			got, _ := s.Chat.History(peerA, time.Time{}, 0)
+			if got[0].Status != StatusDelivered || got[1].Status != StatusDelivered {
+				t.Errorf("final statuses = %v, %v", got[0].Status, got[1].Status)
+			}
+		})
+	}
+}
+
+func TestChatUndeliveredIgnoresHistoryDepth(t *testing.T) {
+	for name, open := range backends(t) {
+		t.Run(name, func(t *testing.T) {
+			s := open(t)
+			old := chatMsg(peerA, 1, t0, "queued long ago")
+			if err := s.Chat.Append(old); err != nil {
+				t.Fatal(err)
+			}
+			// Bury it under more than a page of later traffic in both directions.
+			for i := range MaxHistory + 10 {
+				m := chatMsg(peerA, 0, t0.Add(time.Duration(i+1)*time.Millisecond), "chatter")
+				m.ID = protocol.ID{0xee, byte(i >> 8), byte(i)}
+				if i%2 == 0 {
+					m.Direction, m.Status = Incoming, StatusDelivered
+				} else {
+					m.Status = StatusDelivered
+				}
+				if err := s.Chat.Append(m); err != nil {
+					t.Fatal(err)
+				}
+			}
+			sent := chatMsg(peerA, 3, t0.Add(time.Hour), "sent, unacked")
+			sent.Status = StatusSent
+			if err := s.Chat.Append(sent); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Chat.Append(chatMsg(peerB, 4, t0, "other peer")); err != nil {
+				t.Fatal(err)
+			}
+
+			got, err := s.Chat.Undelivered(peerA)
+			if err != nil {
+				t.Fatalf("Undelivered() error = %v", err)
+			}
+			if len(got) != 2 || got[0].ID != old.ID || got[1].ID != sent.ID {
+				t.Fatalf("Undelivered() = %v, want [old, sent]", ids(got))
+			}
+
+			if _, err := s.Chat.UpdateStatus(peerA, old.ID, StatusDelivered); err != nil {
+				t.Fatal(err)
+			}
+			got, _ = s.Chat.Undelivered(peerA)
+			if len(got) != 1 || got[0].ID != sent.ID {
+				t.Fatalf("Undelivered() after delivery = %v, want [sent]", ids(got))
+			}
+		})
 	}
 }

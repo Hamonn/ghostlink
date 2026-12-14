@@ -38,6 +38,7 @@ func newRootCmd(a *app) *cobra.Command {
 	root.AddCommand(
 		initCmd(a), daemonCmd(a), unlockCmd(a), statusCmd(a), inviteCmd(a),
 		pairCmd(a), acceptCmd(a), rejectCmd(a), peersCmd(a), revokeCmd(a), eventsCmd(a),
+		msgCmd(a), historyCmd(a),
 	)
 	return root
 }
@@ -375,7 +376,7 @@ func peersCmd(a *app) *cobra.Command {
 			if p.Online {
 				state = "online"
 			}
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", state, orDash(p.Alias), p.NodeID, lastSeen(p.LastSeen))
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", state, orDash(printable(p.Alias)), p.NodeID, lastSeen(p.LastSeen))
 		}
 		for _, p := range res.Pending {
 			fmt.Fprintf(w, "pending\t-\t%s\t%s\n", p.NodeID, p.Remote)
@@ -399,14 +400,7 @@ func eventsCmd(a *app) *cobra.Command {
 				return err
 			}
 			for ev := range events {
-				line := fmt.Sprintf("%s %s %s", time.Now().Format(time.TimeOnly), ev.Kind, ev.Peer)
-				if ev.Alias != "" {
-					line += " (" + ev.Alias + ")"
-				}
-				if ev.SAS != nil {
-					line += " SAS: " + strings.Join(ev.SAS.Words, " ")
-				}
-				fmt.Fprintln(a.out, line)
+				fmt.Fprintln(a.out, formatEvent(ev, time.Now()))
 			}
 			if cmd.Context().Err() != nil {
 				return nil
@@ -428,4 +422,103 @@ func lastSeen(t time.Time) string {
 		return "never"
 	}
 	return t.Local().Format(time.DateTime)
+}
+
+func peerLabel(peer, alias string) string {
+	if alias != "" {
+		return printable(alias)
+	}
+	return peer
+}
+
+// printable neutralises terminal control sequences in text that came from a
+// peer (or was typed by one): C0 controls other than newline and tab, DEL,
+// C1 controls and bidi overrides become U+FFFD, so a message cannot clear
+// the screen, spoof earlier lines, retitle the window or write the
+// clipboard through OSC 52.
+func printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '\n' || r == '\t':
+			return r
+		case r < 0x20, r == 0x7f, r >= 0x80 && r <= 0x9f,
+			r >= 0x202a && r <= 0x202e, r >= 0x2066 && r <= 0x2069:
+			return '\uFFFD'
+		}
+		return r
+	}, s)
+}
+
+func formatEvent(ev ipc.Event, now time.Time) string {
+	ts := now.Format(time.TimeOnly)
+	who := peerLabel(ev.Peer, ev.Alias)
+	switch {
+	case ev.Kind == ipc.EventChatMessage && ev.Chat != nil:
+		return fmt.Sprintf("%s %s: %s", ts, who, printable(ev.Chat.Text))
+	case ev.Kind == ipc.EventChatStatus && ev.Chat != nil:
+		return fmt.Sprintf("%s message %s to %s: %s", ts, shortID(ev.Chat.ID), who, ev.Chat.Status)
+	}
+	line := fmt.Sprintf("%s %s %s", ts, ev.Kind, ev.Peer)
+	if ev.Alias != "" {
+		line += " (" + printable(ev.Alias) + ")"
+	}
+	if ev.SAS != nil {
+		line += " SAS: " + strings.Join(ev.SAS.Words, " ")
+	}
+	return line
+}
+
+func shortID(id string) string {
+	const n = 8
+	if len(id) > n {
+		return id[:n]
+	}
+	return id
+}
+
+func msgCmd(a *app) *cobra.Command {
+	return callCmd(a, "msg <peer> <text...>", "Send a chat message (queued until the peer is reachable)", cobra.MinimumNArgs(2),
+		func(ctx context.Context, c *ipc.Client, args []string) error {
+			var res ipc.ChatEntry
+			text := strings.Join(args[1:], " ")
+			if err := c.Call(ctx, ipc.MethodSend, ipc.SendParams{Peer: args[0], Text: text}, &res); err != nil {
+				return err
+			}
+			// Delivery is asynchronous; watch `ghostlink events` or `history`.
+			fmt.Fprintf(a.out, "Queued (%s); it is delivered as soon as the peer is reachable.\n", res.Status)
+			return nil
+		})
+}
+
+func historyCmd(a *app) *cobra.Command {
+	var limit int
+	cmd := callCmd(a, "history <peer>", "Show recent chat messages with a peer", cobra.ExactArgs(1),
+		func(ctx context.Context, c *ipc.Client, args []string) error {
+			var res ipc.HistoryResult
+			if err := c.Call(ctx, ipc.MethodHistory, ipc.HistoryParams{Peer: args[0], Limit: limit}, &res); err != nil {
+				return err
+			}
+			if len(res.Messages) == 0 {
+				fmt.Fprintln(a.out, "No messages yet.")
+				return nil
+			}
+			for _, m := range res.Messages {
+				fmt.Fprintln(a.out, formatHistory(m))
+			}
+			return nil
+		})
+	cmd.Flags().IntVarP(&limit, "limit", "n", 50, "number of most recent messages to show")
+	return cmd
+}
+
+func formatHistory(m ipc.ChatEntry) string {
+	ts := m.SentAt.Local().Format("2006-01-02 15:04")
+	if m.Direction == ipc.DirectionOut {
+		suffix := ""
+		if m.Status != ipc.StatusDelivered {
+			suffix = "  [" + m.Status + "]"
+		}
+		return fmt.Sprintf("%s  me:   %s%s", ts, printable(m.Text), suffix)
+	}
+	return fmt.Sprintf("%s  them: %s", ts, printable(m.Text))
 }

@@ -369,3 +369,98 @@ func TestConfirmRequiresTheDisplayedSAS(t *testing.T) {
 		t.Fatalf("peer trusted despite SAS mismatch: %+v", peers.Trusted)
 	}
 }
+
+func waitChat(t *testing.T, events <-chan ipc.Event, kind ipc.EventKind, status string) ipc.ChatEntry {
+	t.Helper()
+	timeout := time.After(waitTimeout)
+	for {
+		select {
+		case ev, ok := <-events:
+			if !ok {
+				t.Fatalf("event stream closed while waiting for %v", kind)
+			}
+			if ev.Kind == kind && ev.Chat != nil && (status == "" || ev.Chat.Status == status) {
+				return *ev.Chat
+			}
+		case <-timeout:
+			t.Fatalf("timed out waiting for %v %s", kind, status)
+		}
+	}
+}
+
+func TestChatDeliveredLive(t *testing.T) {
+	a, b := start(t, newHome(t, true)), start(t, newHome(t, true))
+	aStatus, bStatus := a.unlock(t), b.unlock(t)
+	pair(t, a, b, aStatus, bStatus)
+	aEvents, bEvents := a.events(t), b.events(t)
+
+	var sent ipc.ChatEntry
+	a.call(t, ipc.MethodSend, ipc.SendParams{Peer: "bob", Text: "hi bob"}, &sent)
+
+	got := waitChat(t, bEvents, ipc.EventChatMessage, "")
+	if got.Text != "hi bob" || got.Peer != aStatus.NodeID || got.Direction != ipc.DirectionIn || got.ID != sent.ID {
+		t.Fatalf("bob received %+v, sent %+v", got, sent)
+	}
+	waitChat(t, aEvents, ipc.EventChatStatus, ipc.StatusDelivered)
+
+	var hist ipc.HistoryResult
+	b.call(t, ipc.MethodHistory, ipc.HistoryParams{Peer: "alice"}, &hist)
+	if len(hist.Messages) != 1 || hist.Messages[0].Text != "hi bob" {
+		t.Fatalf("bob's history = %+v", hist.Messages)
+	}
+}
+
+func TestChatQueuedWhilePeerOfflineIsDeliveredOnReconnect(t *testing.T) {
+	a, b := start(t, newHome(t, true)), start(t, newHome(t, true))
+	aStatus, bStatus := a.unlock(t), b.unlock(t)
+	pair(t, a, b, aStatus, bStatus)
+	aEvents := a.events(t)
+	b.stop()
+	waitEvent(t, aEvents, ipc.EventPeerDisconnected, bStatus.NodeID)
+
+	var sent ipc.ChatEntry
+	a.call(t, ipc.MethodSend, ipc.SendParams{Peer: "bob", Text: "while you were out"}, &sent)
+	if sent.Status != ipc.StatusPending {
+		t.Fatalf("status while offline = %q, want pending", sent.Status)
+	}
+
+	b = start(t, b.paths)
+	bEvents := b.events(t)
+	b.unlock(t)
+
+	got := waitChat(t, bEvents, ipc.EventChatMessage, "")
+	if got.Text != "while you were out" {
+		t.Fatalf("bob received %+v", got)
+	}
+	waitChat(t, aEvents, ipc.EventChatStatus, ipc.StatusDelivered)
+	var hist ipc.HistoryResult
+	a.call(t, ipc.MethodHistory, ipc.HistoryParams{Peer: "bob"}, &hist)
+	if len(hist.Messages) != 1 || hist.Messages[0].Status != ipc.StatusDelivered {
+		t.Fatalf("alice's history = %+v", hist.Messages)
+	}
+}
+
+func TestSendRejectsUnknownPeerAndBadText(t *testing.T) {
+	a := start(t, newHome(t, true))
+	a.unlock(t)
+	ctx := context.Background()
+
+	if err := a.c.Call(ctx, ipc.MethodSend, ipc.SendParams{Peer: "nobody", Text: "x"}, nil); !errors.Is(err, ipc.ErrNotFound) {
+		t.Errorf("send to unknown peer error = %v, want ErrNotFound", err)
+	}
+	if err := a.c.Call(ctx, ipc.MethodHistory, ipc.HistoryParams{Peer: "nobody"}, nil); !errors.Is(err, ipc.ErrNotFound) {
+		t.Errorf("history of unknown peer error = %v, want ErrNotFound", err)
+	}
+}
+
+func TestSendRejectsBlankText(t *testing.T) {
+	a, b := start(t, newHome(t, true)), start(t, newHome(t, true))
+	aStatus, bStatus := a.unlock(t), b.unlock(t)
+	pair(t, a, b, aStatus, bStatus)
+
+	err := a.c.Call(context.Background(), ipc.MethodSend, ipc.SendParams{Peer: "bob", Text: "   "}, nil)
+
+	if !errors.Is(err, ipc.ErrBadRequest) {
+		t.Fatalf("send blank error = %v, want ErrBadRequest", err)
+	}
+}

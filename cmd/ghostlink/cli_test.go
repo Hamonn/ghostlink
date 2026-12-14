@@ -16,6 +16,7 @@ import (
 
 	"github.com/hamonn/ghostlink/internal/config"
 	"github.com/hamonn/ghostlink/internal/crypto"
+	"github.com/hamonn/ghostlink/internal/ipc"
 )
 
 func TestMain(m *testing.M) {
@@ -381,5 +382,86 @@ func TestInviteWithoutAddressesWarns(t *testing.T) {
 
 	if r.code != 0 || !strings.Contains(r.err, "--addr") {
 		t.Fatalf("invite: exit %d, stderr %q, want a --addr hint", r.code, r.err)
+	}
+}
+
+func TestChatThroughTheCLI(t *testing.T) {
+	a, b := newHome(t), newHome(t)
+	for _, env := range []mapEnv{a, b} {
+		mustCLI(t, env, pass+"\n"+pass+"\n", "init")
+		startDaemon(t, env)
+		mustCLI(t, env, pass+"\n", "unlock")
+	}
+	bAddr := listenRe.FindStringSubmatch(mustCLI(t, b, "", "status"))[1]
+	inv := lastField(mustCLI(t, b, "", "invite", "--qr=false"))
+	pairDone := make(chan result, 1)
+	go func() {
+		pairDone <- cli(context.Background(), a, "y\n", "pair", inv, "--addr", bAddr, "--alias", "bob")
+	}()
+	eventually(t, func() bool { return cli(context.Background(), b, "y\n", "accept", "--alias", "alice").code == 0 })
+	if r := <-pairDone; r.code != 0 {
+		t.Fatalf("pair failed: %s", r.err)
+	}
+
+	mustCLI(t, a, "", "msg", "bob", "hello", "there")
+
+	eventually(t, func() bool { return strings.Contains(mustCLI(t, b, "", "history", "alice"), "them: hello there") })
+	eventually(t, func() bool {
+		out := mustCLI(t, a, "", "history", "bob")
+		return strings.Contains(out, "me:   hello there") && !strings.Contains(out, "[")
+	})
+	if r := cli(context.Background(), a, "", "msg", "bob", " "); r.code == 0 {
+		t.Error("blank message was accepted")
+	}
+}
+
+func TestFormatEventAndHistory(t *testing.T) {
+	now := time.Date(2026, 12, 14, 9, 30, 0, 0, time.UTC)
+	entry := ipc.ChatEntry{ID: "0123456789abcdef", Text: "hey", Status: ipc.StatusDelivered, SentAt: now, Direction: ipc.DirectionOut}
+
+	tests := []struct {
+		ev   ipc.Event
+		want string
+	}{
+		{ipc.Event{Kind: ipc.EventChatMessage, Peer: "Pid", Alias: "bob", Chat: &entry}, "bob: hey"},
+		{ipc.Event{Kind: ipc.EventChatStatus, Peer: "Pid", Chat: &entry}, "message 01234567 to Pid: delivered"},
+		{ipc.Event{Kind: ipc.EventPeerPending, Peer: "Pid", SAS: &ipc.SASInfo{Words: []string{"a", "b"}}}, "peer_pending Pid SAS: a b"},
+	}
+	for _, tt := range tests {
+		if got := formatEvent(tt.ev, now); !strings.HasSuffix(got, tt.want) {
+			t.Errorf("formatEvent() = %q, want suffix %q", got, tt.want)
+		}
+	}
+	pending := entry
+	pending.Status = ipc.StatusPending
+	if got := formatHistory(pending); !strings.HasSuffix(got, "me:   hey  [pending]") {
+		t.Errorf("formatHistory(pending) = %q", got)
+	}
+	in := entry
+	in.Direction = ipc.DirectionIn
+	if got := formatHistory(in); !strings.HasSuffix(got, "them: hey") {
+		t.Errorf("formatHistory(in) = %q", got)
+	}
+}
+
+func TestPrintableNeutralisesTerminalControls(t *testing.T) {
+	tests := []struct {
+		in, want string
+	}{
+		{"plain text, ünïcode 💬", "plain text, ünïcode 💬"},
+		{"line1\nline2\tcol", "line1\nline2\tcol"},
+		{"\x1b[2Jcleared", "\uFFFD[2Jcleared"},
+		{"\x1b]52;c;ZXZpbA==\x07", "\uFFFD]52;c;ZXZpbA==\uFFFD"},
+		{"del\x7f c1\u009b", "del\uFFFD c1\uFFFD"},
+		{"bidi\u202egnp.exe", "bidi\uFFFDgnp.exe"},
+	}
+	for _, tt := range tests {
+		if got := printable(tt.in); got != tt.want {
+			t.Errorf("printable(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+	ev := ipc.Event{Kind: ipc.EventChatMessage, Peer: "P", Alias: "\x1b]0;evil\x07", Chat: &ipc.ChatEntry{Text: "\x1b[2J"}}
+	if got := formatEvent(ev, time.Now()); strings.ContainsRune(got, 0x1b) || strings.ContainsRune(got, 0x07) {
+		t.Errorf("formatEvent leaked control characters: %q", got)
 	}
 }

@@ -21,6 +21,8 @@ const (
 	MethodReject    = "reject"
 	MethodPeers     = "peers"
 	MethodRevoke    = "revoke"
+	MethodSend      = "send"
+	MethodHistory   = "history"
 	MethodSubscribe = "subscribe" // handled by Server itself
 )
 
@@ -85,15 +87,18 @@ const (
 	EventPeerAuthenticated EventKind = "peer_authenticated"
 	EventPeerDisconnected  EventKind = "peer_disconnected"
 	EventUnlocked          EventKind = "unlocked"
+	EventChatMessage       EventKind = "chat_message" // incoming message (Chat set)
+	EventChatStatus        EventKind = "chat_status"  // outgoing message status change (Chat set, no text)
 )
 
 // Event is pushed to subscribers.
 type Event struct {
-	Kind   EventKind `cbor:"1,keyasint"`
-	Peer   string    `cbor:"2,keyasint,omitempty"`
-	Alias  string    `cbor:"3,keyasint,omitempty"`
-	Remote string    `cbor:"4,keyasint,omitempty"`
-	SAS    *SASInfo  `cbor:"5,keyasint,omitempty"`
+	Kind   EventKind  `cbor:"1,keyasint"`
+	Peer   string     `cbor:"2,keyasint,omitempty"`
+	Alias  string     `cbor:"3,keyasint,omitempty"`
+	Remote string     `cbor:"4,keyasint,omitempty"`
+	SAS    *SASInfo   `cbor:"5,keyasint,omitempty"`
+	Chat   *ChatEntry `cbor:"6,keyasint,omitempty"`
 }
 
 // StatusResult answers MethodStatus.
@@ -166,4 +171,44 @@ type PendingInfo struct {
 type PeersResult struct {
 	Trusted []PeerInfo    `cbor:"1,keyasint,omitempty"`
 	Pending []PendingInfo `cbor:"2,keyasint,omitempty"`
+}
+
+// Chat message directions and statuses as shown to clients.
+const (
+	DirectionIn  = "in"
+	DirectionOut = "out"
+
+	StatusPending   = "pending"
+	StatusSent      = "sent"
+	StatusDelivered = "delivered"
+	StatusFailed    = "failed"
+)
+
+// ChatEntry is one chat message.
+type ChatEntry struct {
+	ID        string    `cbor:"1,keyasint"` // hex
+	Peer      string    `cbor:"2,keyasint"`
+	Direction string    `cbor:"3,keyasint"`
+	Text      string    `cbor:"4,keyasint,omitempty"`
+	SentAt    time.Time `cbor:"5,keyasint"`
+	Status    string    `cbor:"6,keyasint"`
+}
+
+// SendParams sends Text to a trusted peer. Delivery is asynchronous: the
+// result is Pending until the peer acknowledges it.
+type SendParams struct {
+	Peer string `cbor:"1,keyasint"`
+	Text string `cbor:"2,keyasint"`
+}
+
+// HistoryParams pages backwards through a peer's chat history.
+type HistoryParams struct {
+	Peer   string    `cbor:"1,keyasint"`
+	Limit  int       `cbor:"2,keyasint,omitempty"` // default 50
+	Before time.Time `cbor:"3,keyasint,omitempty"` // zero: newest
+}
+
+// HistoryResult lists messages oldest first.
+type HistoryResult struct {
+	Messages []ChatEntry `cbor:"1,keyasint,omitempty"`
 }

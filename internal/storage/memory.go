@@ -99,18 +99,34 @@ func (m *memChat) Append(msg ChatMessage) error {
 	return nil
 }
 
-func (m *memChat) UpdateStatus(peer crypto.NodeID, id protocol.ID, status ChatStatus) error {
+func (m *memChat) UpdateStatus(peer crypto.NodeID, id protocol.ID, status ChatStatus) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	list := m.msgs[peer]
 	i := slices.IndexFunc(list, func(x ChatMessage) bool { return x.ID == id })
 	if i < 0 {
-		return ErrNotFound
+		return false, ErrNotFound
+	}
+	next, changed, err := advance(list[i], status)
+	if err != nil || !changed {
+		return false, err
 	}
 	updated := slices.Clone(list)
-	updated[i].Status = status
+	updated[i] = next
 	m.msgs[peer] = updated
-	return nil
+	return true, nil
+}
+
+func (m *memChat) Undelivered(peer crypto.NodeID) ([]ChatMessage, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var out []ChatMessage
+	for _, msg := range m.msgs[peer] {
+		if awaitingDelivery(msg) {
+			out = append(out, msg)
+		}
+	}
+	return out, nil
 }
 
 func (m *memChat) History(peer crypto.NodeID, before time.Time, limit int) ([]ChatMessage, error) {

@@ -56,6 +56,13 @@ type Config struct {
 	MaxUnverified      int           // concurrent untrusted sessions; default 16
 	MaxUnverifiedPerIP int           // per remote IP; default 4
 
+	// OnAuthenticated, if set, is called once per session as soon as it
+	// becomes Authenticated, before the matching event is emitted. Unlike
+	// Events it is never dropped, so work that must start for every
+	// session (stream handlers) belongs here. It runs on a transport
+	// goroutine and must not block.
+	OnAuthenticated func(*Session)
+
 	after  func(time.Duration) <-chan time.Time // test hook
 	jitter func(time.Duration) time.Duration    // test hook
 }

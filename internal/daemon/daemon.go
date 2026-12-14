@@ -87,6 +87,7 @@ func (d *Daemon) Subscribe() (<-chan ipc.Event, func()) { return d.hub.subscribe
 var unlockedMethods = map[string]bool{
 	ipc.MethodInvite: true, ipc.MethodPair: true, ipc.MethodConfirm: true,
 	ipc.MethodReject: true, ipc.MethodPeers: true, ipc.MethodRevoke: true,
+	ipc.MethodSend: true, ipc.MethodHistory: true,
 }
 
 // Call implements ipc.Handler.

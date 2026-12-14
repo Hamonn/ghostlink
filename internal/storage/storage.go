@@ -157,10 +157,48 @@ type PeerStore interface {
 // ChatStore holds chat history.
 type ChatStore interface {
 	Append(m ChatMessage) error
-	UpdateStatus(peer crypto.NodeID, id protocol.ID, status ChatStatus) error
+	// UpdateStatus moves an outgoing message forward (Pending → Sent →
+	// Delivered/Failed) and reports whether anything changed: repeating or
+	// regressing a status is a no-op. Unknown and incoming messages yield
+	// ErrNotFound.
+	UpdateStatus(peer crypto.NodeID, id protocol.ID, status ChatStatus) (bool, error)
 	// History returns up to limit messages (MaxHistory when limit <= 0)
 	// strictly before `before` (no bound when zero), oldest first.
 	History(peer crypto.NodeID, before time.Time, limit int) ([]ChatMessage, error)
+	// Undelivered returns the peer's outgoing Pending and Sent messages,
+	// oldest first, however deep they lie in the history.
+	Undelivered(peer crypto.NodeID) ([]ChatMessage, error)
+}
+
+// statusRank orders delivery states; Delivered and Failed are terminal.
+func statusRank(s ChatStatus) int {
+	switch s {
+	case StatusPending:
+		return 0
+	case StatusSent:
+		return 1
+	}
+	return 2
+}
+
+// awaitingDelivery reports whether m belongs in the outbox.
+func awaitingDelivery(m ChatMessage) bool {
+	return m.Direction == Outgoing && (m.Status == StatusPending || m.Status == StatusSent)
+}
+
+// advance applies status to m if it moves an outgoing message forward.
+func advance(m ChatMessage, status ChatStatus) (ChatMessage, bool, error) {
+	if m.Direction != Outgoing {
+		return m, false, ErrNotFound
+	}
+	if status < StatusPending || status > StatusFailed {
+		return m, false, fmt.Errorf("%w: status %d", ErrInvalid, status)
+	}
+	if statusRank(status) <= statusRank(m.Status) {
+		return m, false, nil
+	}
+	m.Status = status
+	return m, true, nil
 }
 
 // TransferStore holds unfinished transfers.

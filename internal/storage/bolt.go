@@ -29,7 +29,10 @@ var (
 	bucketPeers     = []byte("trusted_peers")
 	bucketChat      = []byte("chat_history")
 	bucketChatIndex = []byte("chat_index") // peer||msgID -> chat key
-	bucketTransfers = []byte("transfer_state")
+	// bucketChatOutbox holds the chat keys of outgoing Pending/Sent messages,
+	// so undelivered messages are found without scanning history.
+	bucketChatOutbox = []byte("chat_outbox")
+	bucketTransfers  = []byte("transfer_state")
 )
 
 type options struct {
@@ -102,7 +105,7 @@ func restrictPerms(path string) error {
 func createBuckets(db *bbolt.DB, ephemeralChat bool) error {
 	names := [][]byte{bucketPeers, bucketTransfers}
 	if !ephemeralChat {
-		names = append(names, bucketChat, bucketChatIndex)
+		names = append(names, bucketChat, bucketChatIndex, bucketChatOutbox)
 	}
 	return db.Update(func(tx *bbolt.Tx) error {
 		for _, name := range names {
@@ -215,12 +218,18 @@ func (b *boltChat) Append(m ChatMessage) error {
 		if err := tx.Bucket(bucketChat).Put(k, v); err != nil {
 			return err
 		}
+		if awaitingDelivery(m) {
+			if err := tx.Bucket(bucketChatOutbox).Put(k, nil); err != nil {
+				return err
+			}
+		}
 		return index.Put(ik, k)
 	})
 }
 
-func (b *boltChat) UpdateStatus(peer crypto.NodeID, id protocol.ID, status ChatStatus) error {
-	return b.db.Update(func(tx *bbolt.Tx) error {
+func (b *boltChat) UpdateStatus(peer crypto.NodeID, id protocol.ID, status ChatStatus) (bool, error) {
+	changed := false
+	err := b.db.Update(func(tx *bbolt.Tx) error {
 		k := tx.Bucket(bucketChatIndex).Get(chatIndexKey(peer, id))
 		if k == nil {
 			return ErrNotFound
@@ -230,13 +239,43 @@ func (b *boltChat) UpdateStatus(peer crypto.NodeID, id protocol.ID, status ChatS
 		if err := decode(chat.Get(k), &m); err != nil {
 			return err
 		}
-		m.Status = status
-		v, err := encode(m)
+		next, ok, err := advance(m, status)
+		if err != nil || !ok {
+			return err
+		}
+		v, err := encode(next)
 		if err != nil {
 			return err
 		}
-		return chat.Put(k, v)
+		if err := chat.Put(k, v); err != nil {
+			return err
+		}
+		if !awaitingDelivery(next) {
+			if err := tx.Bucket(bucketChatOutbox).Delete(k); err != nil {
+				return err
+			}
+		}
+		changed = true
+		return nil
 	})
+	return changed, err
+}
+
+func (b *boltChat) Undelivered(peer crypto.NodeID) ([]ChatMessage, error) {
+	var out []ChatMessage
+	err := b.db.View(func(tx *bbolt.Tx) error {
+		chat := tx.Bucket(bucketChat)
+		c := tx.Bucket(bucketChatOutbox).Cursor()
+		for k, _ := c.Seek(peer[:]); k != nil && bytes.HasPrefix(k, peer[:]); k, _ = c.Next() {
+			var m ChatMessage
+			if err := decode(chat.Get(k), &m); err != nil {
+				return err
+			}
+			out = append(out, m)
+		}
+		return nil
+	})
+	return out, err
 }
 
 func (b *boltChat) History(peer crypto.NodeID, before time.Time, limit int) ([]ChatMessage, error) {

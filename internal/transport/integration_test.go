@@ -400,3 +400,35 @@ func TestDialAfterCloseFails(t *testing.T) {
 		t.Fatalf("second Close() error = %v", err)
 	}
 }
+
+func TestOnAuthenticatedHookRunsForEverySessionOnBothSides(t *testing.T) {
+	hooked := func() (*node, chan *Session) {
+		ch := make(chan *Session, 4)
+		id, err := crypto.GenerateIdentity(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := &node{t: t, id: id, dbPath: filepath.Join(t.TempDir(), "ghostlink.db")}
+		n.mutate = func(c *Config) { c.OnAuthenticated = func(s *Session) { ch <- s } }
+		n.start("127.0.0.1:0")
+		return n, ch
+	}
+	a, aHook := hooked()
+	b, bHook := hooked()
+
+	pairAndVerify(t, a, b)
+
+	for name, tc := range map[string]struct {
+		ch   chan *Session
+		peer *node
+	}{"a": {aHook, b}, "b": {bHook, a}} {
+		select {
+		case s := <-tc.ch:
+			if s.Peer() != tc.peer.id.NodeID() || s.State() != StateAuthenticated {
+				t.Errorf("%s hook got %v in state %v", name, s.Peer(), s.State())
+			}
+		case <-time.After(testTimeout):
+			t.Fatalf("%s: OnAuthenticated not called", name)
+		}
+	}
+}
