@@ -63,6 +63,7 @@ func (c *Client) Call(ctx context.Context, method string, params, result any) er
 	if err != nil {
 		return err
 	}
+	defer clear(raw) // may hold a passphrase; best-effort wipe
 	c.nextID++
 	req := request{ID: c.nextID, Method: method, Params: raw}
 
@@ -109,24 +110,30 @@ func Subscribe(ctx context.Context, path string) (<-chan Event, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := writeMessage(conn, request{ID: 1, Method: MethodSubscribe}); err != nil {
+	// Registered before the handshake so cancellation also interrupts it.
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	fail := func(err error) (<-chan Event, error) {
+		stop()
 		_ = conn.Close()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, err
+	}
+	if err := writeMessage(conn, request{ID: 1, Method: MethodSubscribe}); err != nil {
+		return fail(err)
 	}
 	var ack response
 	if err := readMessage(conn, &ack); err != nil {
-		_ = conn.Close()
-		return nil, fmt.Errorf("ipc: subscribe: %w", err)
+		return fail(fmt.Errorf("ipc: subscribe: %w", err))
 	}
 	if ack.Error != nil {
-		_ = conn.Close()
-		return nil, ack.Error
+		return fail(ack.Error)
 	}
 
 	out := make(chan Event, eventBuffer)
 	go func() {
 		defer close(out)
-		stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 		defer stop()
 		defer conn.Close()
 		for {

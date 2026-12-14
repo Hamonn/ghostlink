@@ -17,6 +17,7 @@ import (
 	"github.com/hamonn/ghostlink/internal/config"
 	"github.com/hamonn/ghostlink/internal/crypto"
 	"github.com/hamonn/ghostlink/internal/ipc"
+	"github.com/hamonn/ghostlink/internal/storage"
 )
 
 // Addr is a host address (alias kept short for Options.LocalAddrs).
@@ -38,9 +39,10 @@ type Daemon struct {
 	log  *slog.Logger
 	hub  *hub
 
-	mu      sync.Mutex // guards node and stopped; held across unlock
-	node    *node
-	stopped bool
+	unlockMu sync.Mutex // serialises Unlock; never held with mu across slow work
+	mu       sync.Mutex // guards node and stopped
+	node     *node
+	stopped  bool
 }
 
 // New validates opts. Nothing is started until Run or Unlock.
@@ -121,14 +123,15 @@ func (d *Daemon) unlocked() (*node, error) {
 
 // Unlock decrypts the identity with passphrase and starts the node. The
 // caller owns (and should wipe) passphrase.
+//
+// The slow part (Argon2id, opening storage, binding the socket) runs without
+// d.mu, so status and other calls keep answering "locked" meanwhile;
+// unlockMu only serialises concurrent unlock attempts.
 func (d *Daemon) Unlock(passphrase []byte) error {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	switch {
-	case d.stopped:
-		return fmt.Errorf("%w: daemon is shutting down", ipc.ErrInternal)
-	case d.node != nil:
-		return ipc.ErrAlreadyUnlocked
+	d.unlockMu.Lock()
+	defer d.unlockMu.Unlock()
+	if err := d.checkUnlockable(); err != nil {
+		return err
 	}
 	if _, err := os.Stat(d.opts.Paths.Keystore); errors.Is(err, fs.ErrNotExist) {
 		return ipc.ErrNotInitialized
@@ -140,11 +143,36 @@ func (d *Daemon) Unlock(passphrase []byte) error {
 	n, err := startNode(id, d.opts, d.hub, d.log)
 	if err != nil {
 		id.Wipe()
-		return fmt.Errorf("%w: %w", ipc.ErrInternal, err)
+		if errors.Is(err, storage.ErrLocked) {
+			return fmt.Errorf("%w: %w", ipc.ErrDatabaseLocked, err)
+		}
+		return fmt.Errorf("%w: start node: %w", ipc.ErrInternal, err)
 	}
-	d.node = n
+
+	d.mu.Lock()
+	stopped := d.stopped
+	if !stopped {
+		d.node = n
+	}
+	d.mu.Unlock()
+	if stopped {
+		n.close()
+		return fmt.Errorf("%w: daemon is shutting down", ipc.ErrInternal)
+	}
 	d.log.Info("identity unlocked", "node", n.self.String())
 	d.hub.publish(ipc.Event{Kind: ipc.EventUnlocked, Peer: n.self.String()})
+	return nil
+}
+
+func (d *Daemon) checkUnlockable() error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	switch {
+	case d.stopped:
+		return fmt.Errorf("%w: daemon is shutting down", ipc.ErrInternal)
+	case d.node != nil:
+		return ipc.ErrAlreadyUnlocked
+	}
 	return nil
 }
 

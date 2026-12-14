@@ -228,8 +228,8 @@ func pair(t *testing.T, a, b *testNode, aStatus, bStatus ipc.StatusResult) {
 		t.Fatalf("SAS differs: a sees %+v, b sees %+v", res.SAS, pending.SAS)
 	}
 
-	a.call(t, ipc.MethodConfirm, ipc.PeerRef{Peer: res.Peer[:8], Alias: "bob"}, nil)
-	b.call(t, ipc.MethodConfirm, ipc.PeerRef{Peer: aStatus.NodeID, Alias: "alice"}, nil)
+	a.call(t, ipc.MethodConfirm, ipc.PeerRef{Peer: res.Peer[:8], Alias: "bob", SAS: &res.SAS}, nil)
+	b.call(t, ipc.MethodConfirm, ipc.PeerRef{Peer: aStatus.NodeID, Alias: "alice", SAS: pending.SAS}, nil)
 
 	waitEvent(t, aEvents, ipc.EventPeerAuthenticated, bStatus.NodeID)
 	waitEvent(t, bEvents, ipc.EventPeerAuthenticated, aStatus.NodeID)
@@ -336,8 +336,36 @@ func TestRejectEndsPendingPairing(t *testing.T) {
 	if len(peers.Pending) != 0 || len(peers.Trusted) != 0 {
 		t.Fatalf("peers after reject = %+v", peers)
 	}
-	err := b.c.Call(context.Background(), ipc.MethodConfirm, ipc.PeerRef{Peer: aStatus.NodeID}, nil)
+	err := b.c.Call(context.Background(), ipc.MethodConfirm, ipc.PeerRef{Peer: aStatus.NodeID, SAS: &ipc.SASInfo{}}, nil)
 	if !errors.Is(err, ipc.ErrNotFound) {
 		t.Fatalf("confirm after reject error = %v, want ErrNotFound", err)
+	}
+}
+
+func TestConfirmRequiresTheDisplayedSAS(t *testing.T) {
+	a, b := start(t, newHome(t, true)), start(t, newHome(t, true))
+	a.unlock(t)
+	bStatus := b.unlock(t)
+	var inv ipc.InviteResult
+	b.call(t, ipc.MethodInvite, nil, &inv)
+	var res ipc.PairResult
+	a.call(t, ipc.MethodPair, ipc.PairParams{Invite: inv.Invite, Addr: bStatus.ListenAddr}, &res)
+	ctx := context.Background()
+
+	missing := a.c.Call(ctx, ipc.MethodConfirm, ipc.PeerRef{Peer: res.Peer}, nil)
+	wrong := res.SAS
+	wrong.Words = append([]string{"zoo"}, wrong.Words[1:]...)
+	changed := a.c.Call(ctx, ipc.MethodConfirm, ipc.PeerRef{Peer: res.Peer, SAS: &wrong}, nil)
+
+	if !errors.Is(missing, ipc.ErrBadRequest) {
+		t.Errorf("confirm without SAS error = %v, want ErrBadRequest", missing)
+	}
+	if !errors.Is(changed, ipc.ErrSASChanged) {
+		t.Errorf("confirm with a different SAS error = %v, want ErrSASChanged", changed)
+	}
+	var peers ipc.PeersResult
+	a.call(t, ipc.MethodPeers, nil, &peers)
+	if len(peers.Trusted) != 0 {
+		t.Fatalf("peer trusted despite SAS mismatch: %+v", peers.Trusted)
 	}
 }

@@ -19,7 +19,11 @@ RestartSec=5
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
-ReadWritePaths=%h/.local/share/ghostlink %h/.config/ghostlink %t/ghostlink %h/Downloads
+# The socket lives in %t/ghostlink, which systemd creates (0700) before start.
+RuntimeDirectory=ghostlink
+RuntimeDirectoryMode=0700
+# "-" lets the unit start even if a path does not exist yet.
+ReadWritePaths=-%h/.local/share/ghostlink -%h/.config/ghostlink -%h/Downloads/GhostLink
 
 [Install]
 WantedBy=default.target

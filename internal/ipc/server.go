@@ -8,6 +8,15 @@ import (
 	"log/slog"
 	"net"
 	"sync"
+	"time"
+)
+
+const (
+	// writeTimeout bounds a single message write to a client.
+	writeTimeout = 10 * time.Second
+	// maxConns bounds concurrent client connections (each may buffer up to
+	// MaxMessageSize while reading).
+	maxConns = 64
 )
 
 // Handler serves request/response methods.
@@ -45,6 +54,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	defer stop()
 	defer ln.Close()
 
+	slots := make(chan struct{}, maxConns)
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
@@ -53,7 +63,17 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 			}
 			return fmt.Errorf("ipc: accept: %w", err)
 		}
-		wg.Go(func() { s.serveConn(ctx, conn) })
+		select {
+		case slots <- struct{}{}:
+		default:
+			s.log.Warn("ipc connection limit reached; refusing client")
+			_ = conn.Close()
+			continue
+		}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			s.serveConn(ctx, conn)
+		})
 	}
 }
 
@@ -76,7 +96,9 @@ func (s *Server) serveConn(ctx context.Context, conn net.Conn) {
 			s.stream(ctx, cancel, conn, req.ID)
 			return
 		}
-		if err := writeMessage(conn, s.dispatch(ctx, req)); err != nil {
+		resp := s.dispatch(ctx, req)
+		clear(req.Params) // may hold a passphrase; best-effort wipe
+		if err := send(conn, resp); err != nil {
 			return
 		}
 	}
@@ -104,15 +126,25 @@ func (s *Server) dispatch(ctx context.Context, req request) (resp response) {
 	return resp
 }
 
-// toWireError keeps the message of deliberate (*Error-wrapping) failures and
-// withholds the text of anything else, which is logged instead.
+// toWireError keeps the message of deliberate (*Error-wrapping) failures.
+// Internal failures, wrapped in ErrInternal or not, are logged in full and
+// reach the client only as the generic ErrInternal.
 func (s *Server) toWireError(method string, err error) *Error {
 	var e *Error
-	if errors.As(err, &e) {
+	if errors.As(err, &e) && e.Code != ErrInternal.Code {
 		return &Error{Code: e.Code, Message: err.Error()}
 	}
 	s.log.Error("ipc method failed", "method", method, "err", err)
 	return ErrInternal
+}
+
+// send writes one message with a deadline, so a client that stops reading
+// cannot pin a server goroutine.
+func send(conn net.Conn, v any) error {
+	if err := conn.SetWriteDeadline(time.Now().Add(writeTimeout)); err != nil {
+		return err
+	}
+	return writeMessage(conn, v)
 }
 
 // stream sends an acknowledgement and then events until the client goes
@@ -120,7 +152,7 @@ func (s *Server) toWireError(method string, err error) *Error {
 func (s *Server) stream(ctx context.Context, cancel context.CancelFunc, conn net.Conn, id uint64) {
 	events, release := s.src.Subscribe()
 	defer release()
-	if err := writeMessage(conn, response{ID: id}); err != nil {
+	if err := send(conn, response{ID: id}); err != nil {
 		return
 	}
 	// Subscribers send nothing more; reading detects their disconnect.
@@ -139,7 +171,7 @@ func (s *Server) stream(ctx context.Context, cancel context.CancelFunc, conn net
 			if !ok {
 				return
 			}
-			if err := writeMessage(conn, response{Event: &ev}); err != nil {
+			if err := send(conn, response{Event: &ev}); err != nil {
 				return
 			}
 		}

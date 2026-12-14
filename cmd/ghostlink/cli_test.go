@@ -359,3 +359,27 @@ func TestFormattingHelpers(t *testing.T) {
 		t.Error("lastSeen")
 	}
 }
+
+func TestPassphraseFileMustBeRegular(t *testing.T) {
+	env := newHome(t)
+	env[EnvPassphraseFile] = env[config.EnvHome] // a directory
+
+	r := cli(context.Background(), env, "", "init")
+
+	if r.code == 0 || !strings.Contains(r.err, "not a regular file") {
+		t.Fatalf("init with directory as passphrase file: exit %d, stderr %q", r.code, r.err)
+	}
+}
+
+func TestInviteWithoutAddressesWarns(t *testing.T) {
+	env := newHome(t) // listens on loopback, so the invite has no LAN address
+	mustCLI(t, env, pass+"\n"+pass+"\n", "init")
+	startDaemon(t, env)
+	mustCLI(t, env, pass+"\n", "unlock")
+
+	r := cli(context.Background(), env, "", "invite", "--qr=false")
+
+	if r.code != 0 || !strings.Contains(r.err, "--addr") {
+		t.Fatalf("invite: exit %d, stderr %q, want a --addr hint", r.code, r.err)
+	}
+}

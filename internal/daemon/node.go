@@ -136,9 +136,11 @@ func (n *node) pendingSessions() map[crypto.NodeID]*transport.Session {
 	defer n.mu.Unlock()
 	out := make(map[crypto.NodeID]*transport.Session, len(n.pending))
 	for id, s := range n.pending {
-		if s.State() != transport.StateClosed {
-			out[id] = s
+		if s.State() == transport.StateClosed {
+			delete(n.pending, id) // its Disconnected event may have raced pair()
+			continue
 		}
+		out[id] = s
 	}
 	return out
 }

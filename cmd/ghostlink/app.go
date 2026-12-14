@@ -161,7 +161,14 @@ func readPassphraseFile(path string) ([]byte, error) {
 		return nil, fmt.Errorf("%s: %w", EnvPassphraseFile, err)
 	}
 	defer f.Close()
-	if fi, err := f.Stat(); err == nil && fi.Mode().Perm()&0o077 != 0 && runtime.GOOS != "windows" {
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", EnvPassphraseFile, err)
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s: %s is not a regular file", EnvPassphraseFile, path)
+	}
+	if fi.Mode().Perm()&0o077 != 0 && runtime.GOOS != "windows" {
 		return nil, fmt.Errorf("%s: %s is readable by others (chmod 600 it)", EnvPassphraseFile, path)
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxPassphraseFile+1))

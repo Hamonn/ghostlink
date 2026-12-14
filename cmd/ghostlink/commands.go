@@ -198,6 +198,10 @@ func inviteCmd(a *app) *cobra.Command {
 			qrterminal.GenerateHalfBlock(res.Invite, qrterminal.L, a.out)
 		}
 		fmt.Fprintln(a.out, res.Invite)
+		if res.Addrs == 0 {
+			fmt.Fprintln(a.errOut, "warning: the invite has no LAN address (no usable interface, or listening on loopback);\n"+
+				"the other device must pass this node's address with `ghostlink pair --addr host:port`")
+		}
 		return nil
 	})
 	cmd.Flags().BoolVar(&qr, "qr", true, "also print the invite as a QR code")
@@ -243,10 +247,12 @@ func pairCmd(a *app) *cobra.Command {
 				return err
 			}
 			if !ok {
-				_ = c.Call(ctx, ipc.MethodReject, ipc.PeerRef{Peer: res.Peer}, nil)
+				if err := c.Call(ctx, ipc.MethodReject, ipc.PeerRef{Peer: res.Peer}, nil); err != nil {
+					fmt.Fprintf(a.errOut, "warning: could not close the pairing session: %v\n", err)
+				}
 				return errors.New("pairing rejected: the words did not match")
 			}
-			if err := c.Call(ctx, ipc.MethodConfirm, ipc.PeerRef{Peer: res.Peer, Alias: alias}, nil); err != nil {
+			if err := c.Call(ctx, ipc.MethodConfirm, ipc.PeerRef{Peer: res.Peer, Alias: alias, SAS: &res.SAS}, nil); err != nil {
 				return err
 			}
 			fmt.Fprintln(a.out, "Confirmed. Waiting for the other device (run `ghostlink accept` there)...")
@@ -304,7 +310,7 @@ func acceptCmd(a *app) *cobra.Command {
 			}
 			return errors.New("pairing rejected: the words did not match")
 		}
-		if err := c.Call(ctx, ipc.MethodConfirm, ipc.PeerRef{Peer: pending.NodeID, Alias: alias}, nil); err != nil {
+		if err := c.Call(ctx, ipc.MethodConfirm, ipc.PeerRef{Peer: pending.NodeID, Alias: alias, SAS: &pending.SAS}, nil); err != nil {
 			return err
 		}
 		fmt.Fprintf(a.out, "Trusted %s.\n", pending.NodeID)

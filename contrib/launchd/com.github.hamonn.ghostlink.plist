@@ -6,7 +6,9 @@
     launchctl load ~/Library/LaunchAgents/com.github.hamonn.ghostlink.plist
     ghostlink unlock        # the daemon starts locked
 
-  Adjust the binary path below if ghostlink is not in /usr/local/bin.
+  Adjust the binary path below if ghostlink is not in /usr/local/bin, and
+  replace USER in the log path (launchd does not expand ~). Logs contain peer
+  IDs and addresses, so keep them in your own Library, not in /tmp.
 -->
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -26,6 +28,6 @@
     <false/>
   </dict>
   <key>StandardErrorPath</key>
-  <string>/tmp/ghostlink.log</string>
+  <string>/Users/USER/Library/Logs/ghostlink.log</string>
 </dict>
 </plist>

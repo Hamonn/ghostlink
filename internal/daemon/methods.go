@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -57,7 +58,7 @@ func (n *node) invite(localAddrs func() ([]Addr, error)) (ipc.InviteResult, erro
 	if err != nil {
 		return ipc.InviteResult{}, fmt.Errorf("encode invite: %w", err)
 	}
-	return ipc.InviteResult{Invite: s}, nil
+	return ipc.InviteResult{Invite: s, Addrs: len(addrs)}, nil
 }
 
 // pair dials the node behind an invite and returns the SAS to compare. The
@@ -76,7 +77,9 @@ func (n *node) pair(ctx context.Context, p ipc.PairParams) (ipc.PairResult, erro
 		return ipc.PairResult{}, err
 	}
 
-	var lastErr error
+	// A wrong node at one address (e.g. a reassigned DHCP lease) is never
+	// trusted, but the invite's other addresses are still tried.
+	var lastErr, mismatch error
 	for _, ap := range targets {
 		s, err := n.tr.Dial(ctx, ap)
 		if err != nil {
@@ -87,7 +90,8 @@ func (n *node) pair(ctx context.Context, p ipc.PairParams) (ipc.PairResult, erro
 			if s.State() != transport.StateAuthenticated { // never drop a trusted peer's live session
 				_ = s.Close()
 			}
-			return ipc.PairResult{}, fmt.Errorf("%w: %s answered at %s, invite is for %s", ipc.ErrUnexpectedPeer, s.Peer(), ap, inv.NodeID)
+			mismatch = fmt.Errorf("%w: %s answered at %s, invite is for %s", ipc.ErrUnexpectedPeer, s.Peer(), ap, inv.NodeID)
+			continue
 		}
 		trusted := n.trusted(inv.NodeID)
 		if !trusted {
@@ -102,6 +106,9 @@ func (n *node) pair(ctx context.Context, p ipc.PairParams) (ipc.PairResult, erro
 	}
 	if err := ctx.Err(); err != nil {
 		return ipc.PairResult{}, err
+	}
+	if mismatch != nil {
+		return ipc.PairResult{}, mismatch
 	}
 	return ipc.PairResult{}, fmt.Errorf("%w: %w", ipc.ErrUnreachable, lastErr)
 }
@@ -133,9 +140,15 @@ func (n *node) confirm(ref ipc.PeerRef) error {
 	if err := validateAlias(ref.Alias); err != nil {
 		return err
 	}
+	if ref.SAS == nil {
+		return fmt.Errorf("%w: confirm needs the SAS the user compared", ipc.ErrBadRequest)
+	}
 	id, s, err := n.resolvePending(ref.Peer)
 	if err != nil {
 		return err
+	}
+	if !sameSAS(s.SAS(), *ref.SAS) {
+		return ipc.ErrSASChanged
 	}
 	if err := s.ConfirmSAS(ref.Alias); err != nil {
 		if errors.Is(err, transport.ErrSessionClosed) {
@@ -208,6 +221,19 @@ func (n *node) peers() (ipc.PeersResult, error) {
 		})
 	}
 	return res, nil
+}
+
+// sameSAS compares the session's SAS with the one the user was shown.
+func sameSAS(have crypto.SAS, shown ipc.SASInfo) bool {
+	if subtle.ConstantTimeCompare([]byte(have.Digits), []byte(shown.Digits)) != 1 || len(shown.Words) != len(have.Words) {
+		return false
+	}
+	for i, w := range have.Words {
+		if shown.Words[i] != w {
+			return false
+		}
+	}
+	return true
 }
 
 func validateAlias(alias string) error {

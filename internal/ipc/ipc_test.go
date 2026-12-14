@@ -52,6 +52,8 @@ func (h *stubHandler) Call(_ context.Context, method string, params Params) (any
 		return nil, fmt.Errorf("doing work: %w", ErrLocked)
 	case "boom":
 		return nil, errors.New("secret internal detail")
+	case "wrapped-internal":
+		return nil, fmt.Errorf("%w: secret internal detail", ErrInternal)
 	case "nothing":
 		return nil, nil
 	}
@@ -125,6 +127,7 @@ func TestCallErrors(t *testing.T) {
 		{method: "locked", want: ErrLocked},
 		{method: "nope", want: ErrUnknownMethod},
 		{method: "boom", want: ErrInternal, hideText: "secret internal detail"},
+		{method: "wrapped-internal", want: ErrInternal, hideText: "secret internal detail"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.method, func(t *testing.T) {
@@ -355,5 +358,25 @@ func TestWriteMessageRejectsOversizedBody(t *testing.T) {
 
 	if !errors.Is(err, ErrMessageTooLarge) {
 		t.Fatalf("writeMessage() error = %v, want ErrMessageTooLarge", err)
+	}
+}
+
+func TestListenRejectsOverlongPath(t *testing.T) {
+	long := filepath.Join(shortDir(t), string(bytes.Repeat([]byte("x"), maxSocketPath)), "d.sock")
+
+	_, err := Listen(long)
+
+	if !errors.Is(err, ErrSocketPathTooLong) {
+		t.Fatalf("Listen() error = %v, want ErrSocketPathTooLong", err)
+	}
+}
+
+func TestSubscribeHonoursCancelledContext(t *testing.T) {
+	sock := startServer(t, &stubHandler{events: make(chan Event)})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if _, err := Subscribe(ctx, sock); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Subscribe() error = %v, want context.Canceled", err)
 	}
 }

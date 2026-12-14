@@ -58,6 +58,8 @@ var (
 	ErrAmbiguous       = &Error{Code: "ambiguous", Message: "peer reference matches several peers"}
 	ErrUnreachable     = &Error{Code: "unreachable", Message: "peer unreachable"}
 	ErrUnexpectedPeer  = &Error{Code: "unexpected_peer", Message: "a different node answered at the invite's address"}
+	ErrSASChanged      = &Error{Code: "sas_changed", Message: "the pairing session changed since its words were shown; compare again"}
+	ErrDatabaseLocked  = &Error{Code: "database_locked", Message: "the database is in use by another GhostLink process"}
 	ErrInternal        = &Error{Code: "internal", Message: "internal daemon error (see daemon log)"}
 )
 
@@ -105,8 +107,9 @@ type StatusResult struct {
 	Pending     int    `cbor:"7,keyasint"`
 }
 
-// UnlockParams carries the keystore passphrase. The daemon wipes it after use
-// and never logs it.
+// UnlockParams carries the keystore passphrase. It is never logged; the
+// daemon and client clear the buffers they own after use, which is
+// best-effort only (Go's runtime may keep copies until memory is reused).
 type UnlockParams struct {
 	Passphrase []byte `cbor:"1,keyasint"`
 }
@@ -114,6 +117,7 @@ type UnlockParams struct {
 // InviteResult answers MethodInvite.
 type InviteResult struct {
 	Invite string `cbor:"1,keyasint"`
+	Addrs  int    `cbor:"2,keyasint"` // dialable addresses inside the invite
 }
 
 // PairParams starts pairing with the node behind an invite. Addr optionally
@@ -135,6 +139,10 @@ type PairResult struct {
 type PeerRef struct {
 	Peer  string `cbor:"1,keyasint"`
 	Alias string `cbor:"2,keyasint,omitempty"` // MethodConfirm only
+	// SAS is the code the user compared (MethodConfirm, required). The daemon
+	// refuses to trust a session whose SAS differs, e.g. because the peer
+	// reconnected between display and confirmation.
+	SAS *SASInfo `cbor:"3,keyasint,omitempty"`
 }
 
 // PeerInfo describes a trusted peer.

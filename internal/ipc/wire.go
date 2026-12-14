@@ -59,7 +59,11 @@ func writeMessage(w io.Writer, v any) error {
 	}
 	buf := make([]byte, lengthPrefixSize, lengthPrefixSize+len(body))
 	binary.BigEndian.PutUint32(buf, uint32(len(body)))
-	if _, err := w.Write(append(buf, body...)); err != nil {
+	buf = append(buf, body...)
+	clear(body)
+	_, err = w.Write(buf)
+	clear(buf) // messages may carry a passphrase; best-effort wipe
+	if err != nil {
 		return fmt.Errorf("ipc: write: %w", err)
 	}
 	return nil
@@ -83,6 +87,8 @@ func readMessage(r io.Reader, v any) error {
 		}
 		return fmt.Errorf("ipc: read body: %w", err)
 	}
+	// Decoding copies byte strings, so body can be wiped right after.
+	defer clear(body)
 	if err := protocol.Unmarshal(body, v); err != nil {
 		return fmt.Errorf("%w: %w", errProtocol, err)
 	}
