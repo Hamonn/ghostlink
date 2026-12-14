@@ -1,0 +1,206 @@
+# GhostLink roadmap
+
+Status as of 2026-12-14. Stages 1–4 are done and on `main`; Stage 5 is next.
+
+## Decisions
+
+1. **LAN MVP first.** Pairing, chat, files and clipboard work over the local
+   network before NAT traversal (STUN, hole punching, PEX), which comes last.
+2. **Background service.** `ghostlink daemon` owns the transport, storage and
+   (later) the clipboard watcher. The CLI and TUI are thin clients over a local
+   IPC socket. Chosen over a single foreground program so clipboard sync and
+   incoming files keep working with no window open.
+
+Rules for every stage:
+- TDD (tests first); `go test -race ./...` passes; goleak in packages that
+  start goroutines; coverage of at least 80% per new package.
+- Network, filesystem and clipboard sit behind interfaces.
+- `log/slog` only; never log keys, passphrases, clipboard contents or message text.
+- Run a Go review (security, concurrency, correctness) before committing and
+  fix its CRITICAL/HIGH/MEDIUM findings.
+- Each stage gets its own branch, then a fast-forward merge into `main`.
+
+## Status
+
+| Stage | What | Status |
+|---|---|---|
+| 1 | Crypto core, wire protocol, invite format | Done (`b53ff9c`) |
+| 2 | Storage, QUIC transport, mDNS discovery | Done (`a37b928`) |
+| 3 | Config, daemon, local IPC, CLI, pairing | Done (`deb8d4b`, review fixes `91d3dfb`) |
+| 4 | Chat with offline queue and delivery receipts | Done (`c83ded7`) |
+| 5 | File and directory transfer with resume | **Next** |
+| 6 | Clipboard sync | Planned |
+| 7 | Terminal UI | Planned |
+| 8 | NAT traversal (internet) | Planned |
+| 9 | Release hardening | Planned |
+
+---
+
+## Stage 3: App skeleton, daemon, IPC, pairing — done
+
+Delivered:
+- `internal/config`: XDG paths, or everything under `$GHOSTLINK_HOME` (also
+  the `--home` flag); optional YAML config (`listen_addr`, `downloads_dir`,
+  `ephemeral_chat`, `mdns`, `log_level`); unknown keys rejected.
+- `internal/ipc`: 4-byte length-prefixed CBOR over a Unix socket (0700 dir,
+  0600 socket), 4 MiB message cap, request/response plus a `subscribe` event
+  stream. A lock file held for the daemon's lifetime stops a second daemon and
+  makes stale-socket removal safe. Internal errors are logged, never sent to
+  clients. Write deadlines and a 64-connection cap.
+- `internal/daemon`: starts locked; `unlock` loads the keystore (Argon2id runs
+  without blocking other calls) and starts storage, transport and mDNS.
+  Pairing refuses a node that does not hold the invite's key and tries the
+  invite's other addresses. Confirming must carry the SAS the user compared.
+- `cmd/ghostlink`: `init`, `daemon [--unlock]`, `unlock`, `status`, `invite`
+  (with QR), `pair <invite> [--addr] [--alias]`, `accept [peer]`, `reject`,
+  `peers`, `revoke`, `events`. Passphrase from the terminal, stdin or
+  `$GHOSTLINK_PASSPHRASE_FILE` (must be a regular 0600 file).
+- `contrib/`: systemd user unit, launchd agent.
+
+Departures from the original plan:
+- IPC uses its own length-prefixed framing instead of `protocol.FrameReadWriter`,
+  which rejects message types the peer protocol does not know.
+- No Windows named pipe (`go-winio`): Windows 10+ supports Unix sockets. Still
+  untested on Windows (Stage 9 CI).
+- Added `pair --addr host:port`: invites never contain loopback addresses, and
+  it is useful over a VPN.
+
+Open low-priority review items:
+- Invite address choice follows interface order, so Docker/VPN addresses can
+  crowd out the real LAN address; prefer or sort.
+- If the transport event buffer overflows, a pending pairing can be missing
+  from `peers`; rebuild the pending list from session state.
+
+## Stage 4: Chat — done
+
+Delivered:
+- `internal/chat`: `Send` stores a message as Pending and wakes live links.
+  Each authenticated session gets an outgoing chat link that sends every
+  undelivered message once (marked Sent before the write) and records acks
+  as Delivered. `Serve` stores inbound messages, dedupes by ID (duplicates are
+  re-acked), validates text (non-blank UTF-8, at most 64 KiB) and clamps
+  future timestamps. At most 1000 undelivered messages per peer.
+- `internal/storage`: `chat_outbox` index plus `ChatStore.Undelivered`;
+  `UpdateStatus` only moves outgoing messages forward and reports whether it
+  changed anything.
+- `internal/transport`: `Config.OnAuthenticated` hook. It is never dropped,
+  unlike the event channel, so per-session handlers start from it.
+- `internal/daemon`: per-session stream dispatcher (routes by `StreamKind`,
+  closes kinds not implemented yet) and chat link with 2 s..60 s backoff;
+  `send`/`history` IPC methods; `chat_message`/`chat_status` events.
+- `cmd/ghostlink`: `msg <peer> <text>`, `history <peer> [-n N]`; `events`
+  shows chat. Peer-supplied text and aliases are stripped of terminal control
+  sequences before printing.
+
+Open low-priority review items:
+- Messages sent in the same millisecond may sort by ID rather than send order;
+  `before` pagination can skip same-timestamp messages at a page boundary.
+- No per-peer rate limit or cap on stored incoming messages.
+
+---
+
+## Stage 5: File and directory transfer — next
+
+- **`internal/transfer`** on `StreamFile`. Message flow: `FileOffer`, the user
+  accepts (or `auto_accept_files` applies for that peer), `FileAccept{Offset}`,
+  `FileChunk` repeated (1 MiB chunks, `FlagEOF` on the last),
+  `FileComplete{Hash}`.
+- Hashing: streaming BLAKE2b-256 on both sides; the receiver verifies before
+  the atomic rename from `.part` to the final name.
+- **Resume:** progress saved to `storage.TransferStore` every N chunks. On
+  reconnect the receiver answers a re-sent offer with `FileAccept{Offset: saved}`;
+  the final hash check covers the whole file.
+- **Safety** (security invariant 3, path traversal): incoming names reduced to
+  `filepath.Base`, `.`/`..`/empty rejected; all writes through `os.Root` opened
+  at `downloads_dir`; ` (n)` suffix on name collisions.
+- **Directories:** the sender packs a temp `tar.zst` and sends it as a normal
+  file (size, hash and resume all work). The receiver extracts through
+  `os.Root` and rejects absolute paths, `..`, symlinks/hardlinks and devices,
+  and caps total extracted bytes and entry count (decompression-bomb guard).
+- **Daemon:** route `StreamFile` in `acceptStreams` (`internal/daemon/node.go`);
+  add config field `auto_accept_files` (per peer).
+- **CLI:** `send <peer> <path>`, `transfers`, `accept-file <id>`, `cancel <id>`;
+  progress as IPC events.
+- **Tests:** file and directory transfer between two daemons; kill the
+  connection partway and check resume and hash; path-traversal and tar-bomb
+  fixtures must be rejected.
+
+## Stage 6: Clipboard sync
+
+- `internal/clipboard`: `Clipboard { Read(ctx) (Item, error); Write(ctx, Item) error; Watch(ctx) <-chan Item }`.
+  Backends: `wl-paste --watch`/`wl-copy` for Wayland (via an exec interface),
+  `golang.design/x/clipboard` for X11, Windows and macOS; build tags plus a
+  runtime Wayland/X11 check.
+- Anti-loop: remember the BLAKE2b hash of the last item written locally or
+  received; drop matching watch events. `ClipSync.Seq` drops stale updates.
+- Sync `text/plain` and `image/png` on `StreamClipboard` to authenticated
+  peers with clipboard enabled; size caps; zstd via the frame flag. Never log
+  contents.
+- CLI: `clipboard on|off [peer]`. Test: fake clipboard, a change on A reaches
+  B and does not echo back.
+
+## Stage 7: Terminal UI
+
+- `ghostlink tui`: Bubble Tea + lipgloss client over IPC. Screens: peer list
+  with online state, chat, transfers with progress and accept/cancel, SAS
+  confirmation modal, invite with QR, clipboard toggle.
+- Pure `Update`/`View` models, tested with fake IPC clients (`teatest` where useful).
+
+## Stage 8: NAT traversal (internet)
+
+- UDP demux: run `pion/stun` on the transport's own socket via
+  `quic.Transport.ReadNonQUICPacket`/`WriteTo`, so the discovered public
+  mapping is the one QUIC uses.
+- STUN client in `internal/discovery` (configurable servers, periodic refresh)
+  fills `Invite.PublicAddr` and the node's endpoint set.
+- Hole punching: both sides probe each other's public endpoint and dial; the
+  existing duplicate-session resolution handles simultaneous dials.
+- PEX: new control-stream messages `MsgEndpoints` (0x0B) and
+  `MsgPunchRequest` (0x0C). Share only your own endpoints, and those of peer Y
+  only when the requester names Y and both ends already trust Y. No relay.
+- Tests: in-process NAT simulator (address-rewriting packet conn).
+
+## Stage 9: Release hardening
+
+- CI on Linux, macOS and Windows: `go test -race`, `go vet`, staticcheck,
+  gosec, coverage of at least 80%.
+- Fuzz tests: invite parsing, frame and CBOR decoding, IPC decoding, tar extraction.
+- goreleaser builds; startup units for systemd, launchd and Windows.
+- README (link this roadmap from it) and a threat-model document.
+
+## Dependencies by stage
+
+| Dependency | Stage |
+|---|---|
+| `spf13/cobra`, `go.yaml.in/yaml/v3`, `golang.org/x/term`, `mdp/qrterminal/v3`, `golang.org/x/sys` | 3 (added) |
+| `golang.design/x/clipboard` | 6 |
+| `charmbracelet/bubbletea`, `charmbracelet/lipgloss` | 7 |
+| `pion/stun` | 8 |
+
+## Trying it by hand
+
+Two nodes on one machine. Build once with `go build -o ghostlink ./cmd/ghostlink`,
+then use two terminal pairs, one per node:
+
+```sh
+# Node A (use /tmp/gl-b for node B)
+export GHOSTLINK_HOME=/tmp/gl-a
+./ghostlink init
+./ghostlink daemon --unlock          # leave running; open a second terminal
+
+# Second terminal, same GHOSTLINK_HOME
+./ghostlink status                   # note the port in "Listening: 0.0.0.0:PORT"
+
+# On B: print an invite
+./ghostlink invite
+
+# On A: pair, dialling B over loopback with B's port
+./ghostlink pair 'ghostlink://v1/...' --addr 127.0.0.1:<B's PORT> --alias bob
+
+# On B, after comparing the words shown on both sides
+./ghostlink accept --alias alice
+
+# Chat
+./ghostlink msg bob hello            # on A
+./ghostlink history alice            # on B
+```
