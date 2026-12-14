@@ -8,5 +8,9 @@
 *.out
 *.prof
 
-# Local Claude Code settings
-.claude/settings.local.json
+# Claude Code instructions and settings (kept local)
+CLAUDE.md
+.claude/
+
+# Generated knowledge graph (graphify)
+graphify-out/
