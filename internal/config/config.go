@@ -121,6 +121,9 @@ type Config struct {
 	LogLevel      string `yaml:"log_level"`
 	// AutoAcceptFiles accepts files from every paired device without asking.
 	AutoAcceptFiles bool `yaml:"auto_accept_files"`
+	// Clipboard syncs the clipboard with paired devices (off by default: the
+	// clipboard often holds secrets). `ghostlink clipboard on|off` toggles it.
+	Clipboard bool `yaml:"clipboard"`
 }
 
 // Default returns the configuration used when no file exists.

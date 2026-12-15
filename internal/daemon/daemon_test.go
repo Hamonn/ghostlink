@@ -9,11 +9,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"go.uber.org/goleak"
 
+	"github.com/hamonn/ghostlink/internal/clipboard"
 	"github.com/hamonn/ghostlink/internal/config"
 	"github.com/hamonn/ghostlink/internal/crypto"
 	"github.com/hamonn/ghostlink/internal/ipc"
@@ -72,6 +74,12 @@ type testNode struct {
 // start runs a daemon on loopback with mDNS off and returns a connected client.
 func start(t *testing.T, paths config.Paths) *testNode {
 	t.Helper()
+	// Tests never touch the real clipboard.
+	return startWith(t, paths, func() (clipboard.Backend, error) { return nil, clipboard.ErrUnavailable })
+}
+
+func startWith(t *testing.T, paths config.Paths, clip func() (clipboard.Backend, error)) *testNode {
+	t.Helper()
 	cfg := config.Default(paths)
 	cfg.ListenAddr = "127.0.0.1:0"
 	cfg.MDNS = false
@@ -80,6 +88,7 @@ func start(t *testing.T, paths config.Paths) *testNode {
 		Config:     cfg,
 		Logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
 		LocalAddrs: func() ([]Addr, error) { return nil, nil },
+		Clipboard:  clip,
 	})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
@@ -563,5 +572,114 @@ func TestTransferMethodsRejectBadInput(t *testing.T) {
 				t.Fatalf("%s error = %v, want %v", tt.method, err, tt.want)
 			}
 		})
+	}
+}
+
+// memClipboard is an in-memory clipboard; writes are echoed to watchers.
+type memClipboard struct {
+	mu      sync.Mutex
+	written []clipboard.Item
+	watch   chan clipboard.Item
+}
+
+func newMemClipboard() *memClipboard { return &memClipboard{watch: make(chan clipboard.Item, 16)} }
+
+func (m *memClipboard) Name() string { return "memory" }
+
+func (m *memClipboard) Write(_ context.Context, it clipboard.Item) error {
+	m.mu.Lock()
+	m.written = append(m.written, it)
+	m.mu.Unlock()
+	m.watch <- it
+	return nil
+}
+
+func (m *memClipboard) Watch(ctx context.Context) (<-chan clipboard.Item, error) {
+	out := make(chan clipboard.Item)
+	go func() {
+		defer close(out)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case it := <-m.watch:
+				select {
+				case out <- it:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}
+	}()
+	return out, nil
+}
+
+func (m *memClipboard) writes() []clipboard.Item {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]clipboard.Item(nil), m.written...)
+}
+
+func TestClipboardSyncBetweenDaemons(t *testing.T) {
+	aClip, bClip := newMemClipboard(), newMemClipboard()
+	a := startWith(t, newHome(t, true), func() (clipboard.Backend, error) { return aClip, nil })
+	b := startWith(t, newHome(t, true), func() (clipboard.Backend, error) { return bClip, nil })
+	aStatus, bStatus := a.unlock(t), b.unlock(t)
+	pair(t, a, b, aStatus, bStatus)
+	bEvents := b.events(t)
+
+	var st ipc.ClipboardStatus
+	a.call(t, ipc.MethodClipboard, nil, &st)
+	if !st.Available || st.Enabled || st.Backend != "memory" {
+		t.Fatalf("initial status = %+v, want available and off", st)
+	}
+	on := true
+	a.call(t, ipc.MethodClipboard, ipc.ClipboardParams{Enabled: &on}, &st)
+	b.call(t, ipc.MethodClipboard, ipc.ClipboardParams{Enabled: &on}, nil)
+	if !st.Enabled {
+		t.Fatalf("status after enabling = %+v", st)
+	}
+	time.Sleep(100 * time.Millisecond) // watchers start
+
+	aClip.watch <- clipboard.Item{MIME: clipboard.MIMEText, Data: []byte("copied on A")}
+
+	timeout := time.After(waitTimeout)
+	for {
+		select {
+		case ev := <-bEvents:
+			if ev.Kind != ipc.EventClipboard {
+				continue
+			}
+			if ev.Clipboard.Direction != ipc.DirectionIn || ev.Clipboard.Size != len("copied on A") {
+				t.Fatalf("clipboard event = %+v", ev.Clipboard)
+			}
+			if w := bClip.writes(); len(w) != 1 || string(w[0].Data) != "copied on A" {
+				t.Fatalf("B's clipboard = %+v", w)
+			}
+			time.Sleep(100 * time.Millisecond)
+			if w := aClip.writes(); len(w) != 0 {
+				t.Fatalf("item echoed back to A: %+v", w)
+			}
+			return
+		case <-timeout:
+			t.Fatal("clipboard item did not reach B")
+		}
+	}
+}
+
+func TestClipboardUnavailable(t *testing.T) {
+	a := start(t, newHome(t, true))
+	a.unlock(t)
+
+	var st ipc.ClipboardStatus
+	a.call(t, ipc.MethodClipboard, nil, &st)
+	on := true
+	err := a.c.Call(context.Background(), ipc.MethodClipboard, ipc.ClipboardParams{Enabled: &on}, nil)
+
+	if st.Available || st.Enabled {
+		t.Errorf("status = %+v, want unavailable", st)
+	}
+	if !errors.Is(err, ipc.ErrNoClipboard) {
+		t.Errorf("enabling error = %v, want ErrNoClipboard", err)
 	}
 }

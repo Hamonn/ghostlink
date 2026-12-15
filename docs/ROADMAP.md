@@ -1,6 +1,6 @@
 # GhostLink roadmap
 
-Status as of 2026-12-15. Stages 1–5 are done and on `main`; Stage 6 is next.
+Status as of 2026-12-15. Stages 1–6 are done and on `main`; Stage 7 is next.
 
 ## Decisions
 
@@ -29,8 +29,8 @@ Rules for every stage:
 | 3 | Config, daemon, local IPC, CLI, pairing | Done (`deb8d4b`, review fixes `91d3dfb`) |
 | 4 | Chat with offline queue and delivery receipts | Done (`c83ded7`) |
 | 5 | File and directory transfer with resume | Done |
-| 6 | Clipboard sync | **Next** |
-| 7 | Terminal UI | Planned |
+| 6 | Clipboard sync | Done |
+| 7 | Terminal UI | **Next** |
 | 8 | NAT traversal (internet) | Planned |
 | 9 | Release hardening | Planned |
 
@@ -134,21 +134,46 @@ Open low-priority review items:
   can be shown to the user a second time.
 - Windows name rules are unit-tested but not yet exercised on Windows (Stage 9 CI).
 
-## Stage 6: Clipboard sync — next
+## Stage 6: Clipboard sync — done
 
-- `internal/clipboard`: `Clipboard { Read(ctx) (Item, error); Write(ctx, Item) error; Watch(ctx) <-chan Item }`.
-  Backends: `wl-paste --watch`/`wl-copy` for Wayland (via an exec interface),
-  `golang.design/x/clipboard` for X11, Windows and macOS; build tags plus a
-  runtime Wayland/X11 check.
-- Anti-loop: remember the BLAKE2b hash of the last item written locally or
-  received; drop matching watch events. `ClipSync.Seq` drops stale updates.
-- Sync `text/plain` and `image/png` on `StreamClipboard` to authenticated
-  peers with clipboard enabled; size caps; zstd via the frame flag. Never log
-  contents.
-- CLI: `clipboard on|off [peer]`. Test: fake clipboard, a change on A reaches
-  B and does not echo back.
+Delivered:
+- **`internal/clipboard`:** `Backend { Name; Watch(ctx) <-chan Item; Write(ctx, Item) }`.
+  On Wayland, a `wl-paste --watch` / `wl-copy` wrapper (behind a `Runner`
+  interface); if `wl-paste --watch` cannot run on the compositor (no
+  data-control, e.g. GNOME), it falls back once to `golang.design/x/clipboard`
+  (v0.11), which is also the backend on X11, macOS and Windows. No build tags:
+  without cgo the library reports the clipboard unavailable.
+- **Privacy:** off by default (`clipboard: true` in config, or `ghostlink
+  clipboard on|off` at runtime). While off, the clipboard is not watched and
+  peers' items are ignored. Items marked sensitive by password managers are
+  never sent (on Wayland not even read), with a re-check after reading so a
+  secret copied mid-read is dropped. Contents never appear in logs or events.
+- **What syncs:** `text/plain` (UTF-8, ≤ 1 MiB) and `image/png` (must decode;
+  ≤ 3 MiB, ≤ 16k px per side, ≤ 64 MP). Only changes made while linked are
+  sent (no stale push on reconnect); a failed send is retried once.
+- **Anti-loop:** the hash of the last item sent or applied drops the
+  clipboard's own echo; applied items are never forwarded. Applies are
+  serialised and spaced ≥ 300 ms apart, so a flooding peer is slowed by
+  backpressure; identical items are not rewritten.
+- **Robustness:** every `wl-paste`/`wl-copy` call has a 5 s timeout; a failing
+  watcher retries with backoff up to 5 min and warns once.
+- **Daemon/IPC/CLI:** `clipboard` method (status, on/off), `clipboard` events
+  (type and size only), `ghostlink clipboard [on|off]`; the backend is an
+  injectable `Options.Clipboard` factory so tests never touch the real one.
 
-## Stage 7: Terminal UI
+Departures from the plan:
+- One global switch, not per peer.
+- The runtime switch is not saved; the config sets the state at start.
+
+Open items:
+- Not yet exercised against a real desktop clipboard (Wayland round trip,
+  X11/macOS/Windows via the library); tests use fake backends on purpose.
+- The single "last item" hash also drops a deliberate re-copy of the same
+  content after a non-synced item in between.
+- Two devices copying at the same moment can end up with different
+  clipboards (each applies the other's item).
+
+## Stage 7: Terminal UI — next
 
 - `ghostlink tui`: Bubble Tea + lipgloss client over IPC. Screens: peer list
   with online state, chat, transfers with progress and accept/cancel, SAS
@@ -212,4 +237,9 @@ export GHOSTLINK_HOME=/tmp/gl-a
 # Chat
 ./ghostlink msg bob hello            # on A
 ./ghostlink history alice            # on B
+
+# Clipboard (uses the real clipboard; both nodes share it on one machine,
+# so this is best tried across two machines)
+./ghostlink clipboard on             # on both
+./ghostlink events                   # copy something and watch it go out
 ```

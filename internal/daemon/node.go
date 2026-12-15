@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/hamonn/ghostlink/internal/chat"
+	"github.com/hamonn/ghostlink/internal/clipboard"
 	"github.com/hamonn/ghostlink/internal/crypto"
 	"github.com/hamonn/ghostlink/internal/discovery"
 	"github.com/hamonn/ghostlink/internal/ipc"
@@ -31,6 +32,7 @@ type node struct {
 	log   *slog.Logger
 	chat  *chat.Service
 	files *transfer.Service
+	clip  *clipboard.Service // nil when no clipboard is available
 	dl    *transfer.Downloads
 
 	ctx    context.Context // ends when the node closes
@@ -87,6 +89,7 @@ func startNode(id *crypto.Identity, opts Options, h *hub, log *slog.Logger) (*no
 		return nil, err
 	}
 	n.tr = tr
+	n.startClipboard(ctx, opts)
 	n.wg.Go(n.pump)
 	if opts.Config.MDNSEnabled() {
 		n.startDiscovery(ctx)
@@ -238,6 +241,17 @@ func (n *node) runSession(s *transport.Session) {
 	})
 	n.wg.Go(func() { n.acceptStreams(ctx, s) })
 	n.wg.Go(func() { n.chatLink(ctx, s) })
+	if n.clip != nil {
+		n.wg.Go(func() {
+			n.clip.Run(ctx, s.Peer(), func(ctx context.Context) (clipboard.Conn, error) {
+				st, err := s.OpenStream(ctx, transport.StreamClipboard)
+				if err != nil {
+					return nil, err
+				}
+				return st, nil
+			})
+		})
+	}
 	n.wg.Go(func() {
 		n.files.Run(ctx, s.Peer(), func(ctx context.Context) (transfer.Conn, error) {
 			st, err := s.OpenStream(ctx, transport.StreamFile)
@@ -261,6 +275,16 @@ func (n *node) acceptStreams(ctx context.Context, s *transport.Session) {
 			n.wg.Go(func() {
 				if err := n.chat.Serve(ctx, peer, st); err != nil {
 					n.log.Debug("chat stream ended", "peer", peer.String(), "err", err)
+				}
+			})
+		case transport.StreamClipboard:
+			if n.clip == nil {
+				_ = st.Close()
+				continue
+			}
+			n.wg.Go(func() {
+				if err := n.clip.Serve(ctx, peer, st); err != nil {
+					n.log.Debug("clipboard stream ended", "peer", peer.String(), "err", err)
 				}
 			})
 		case transport.StreamFile:
@@ -368,4 +392,42 @@ func transferInfo(i transfer.Info) ipc.TransferInfo {
 		ID: hex.EncodeToString(i.ID[:]), Peer: i.Peer.String(), Direction: dir, Name: i.Name,
 		Size: i.Size, Offset: i.Offset, IsDir: i.IsDir, State: string(i.State), Reason: i.Reason, Path: i.Path,
 	}
+}
+
+// startClipboard sets up clipboard sync if this system has a clipboard.
+func (n *node) startClipboard(ctx context.Context, opts Options) {
+	backend, err := opts.Clipboard()
+	if err != nil {
+		n.log.Info("clipboard sync unavailable", "err", err)
+		return
+	}
+	n.clip = clipboard.New(clipboard.Config{
+		Backend: backend, Enabled: opts.Config.Clipboard, Notify: n.onClipboard, Logger: n.log,
+	})
+	n.wg.Go(func() { n.clip.Watch(ctx) })
+}
+
+// onClipboard reports clipboard activity (never the content).
+func (n *node) onClipboard(ev clipboard.Event) {
+	dir := ipc.DirectionIn
+	if ev.Kind == clipboard.EventSent {
+		dir = ipc.DirectionOut
+	}
+	n.hub.publish(ipc.Event{
+		Kind: ipc.EventClipboard, Peer: ev.Peer.String(), Alias: n.alias(ev.Peer),
+		Clipboard: &ipc.ClipboardInfo{Direction: dir, MIME: ev.MIME, Size: ev.Size},
+	})
+}
+
+func (n *node) clipboardStatus(p ipc.ClipboardParams) (ipc.ClipboardStatus, error) {
+	if n.clip == nil {
+		if p.Enabled != nil && *p.Enabled {
+			return ipc.ClipboardStatus{}, ipc.ErrNoClipboard
+		}
+		return ipc.ClipboardStatus{}, nil
+	}
+	if p.Enabled != nil {
+		n.clip.SetEnabled(*p.Enabled)
+	}
+	return ipc.ClipboardStatus{Available: true, Enabled: n.clip.Enabled(), Backend: n.clip.Backend()}, nil
 }

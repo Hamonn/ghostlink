@@ -4,8 +4,8 @@ Serverless, end-to-end encrypted peer-to-peer messenger for your own devices,
 written in Go. No accounts, no relay servers: devices pair once by comparing a
 few words, then talk directly over QUIC.
 
-> **Status: early development.** Pairing, chat and file transfer work on a
-> local network. Clipboard sync, a terminal UI and internet (NAT) traversal
+> **Status: early development.** Pairing, chat, file transfer and clipboard
+> sync work on a local network. A terminal UI and internet (NAT) traversal
 > are planned; see [the roadmap](docs/ROADMAP.md). The cryptography has not
 > been independently audited. Do not rely on it for anything sensitive yet.
 
@@ -24,6 +24,9 @@ few words, then talk directly over QUIC.
   resume, every file is checked against a hash before it is saved, nothing is
   ever overwritten, and received data cannot land outside the downloads
   folder.
+- **Clipboard sync** (opt-in): text and PNG images copied on one device appear
+  on the others. Off until you turn it on; items a password manager marks as
+  secret are never sent, and clipboard contents are never logged.
 - **LAN discovery**: paired devices find each other again via mDNS and
   reconnect on their own.
 - **Background daemon**: `ghostlink daemon` keeps connections open; the CLI
@@ -103,6 +106,7 @@ To try two nodes on one machine, give each its own directory with
 | `send <peer> <path>` | Send a file or folder |
 | `transfers` | List pending, running and failed transfers |
 | `accept-file <id>` / `cancel <id>` | Accept, decline or cancel a transfer |
+| `clipboard [on\|off]` | Show or switch clipboard sync |
 | `events` | Stream live events |
 
 A peer can be named by its alias, its full node ID or a unique node-ID prefix.
@@ -119,6 +123,7 @@ listen_addr: "0.0.0.0:0"     # UDP address for QUIC
 downloads_dir: /home/you/Downloads/GhostLink
 ephemeral_chat: false        # keep chat history in memory only
 auto_accept_files: false     # accept files from paired devices without asking
+clipboard: false             # sync the clipboard with paired devices
 mdns: true                   # LAN discovery
 log_level: info              # debug, info, warn, error
 ```
@@ -139,6 +144,7 @@ files for systemd and launchd are in [`contrib/`](contrib/).
 | `internal/storage` | bbolt storage for peers, chat and transfer state |
 | `internal/chat` | Chat delivery with offline queue and receipts |
 | `internal/transfer` | File and folder transfer with resume |
+| `internal/clipboard` | Clipboard backends and sync |
 | `internal/ipc` | Local daemon/client protocol |
 | `internal/daemon` | The long-running node |
 | `internal/config` | Paths and configuration |

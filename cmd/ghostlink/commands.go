@@ -41,6 +41,7 @@ func newRootCmd(a *app) *cobra.Command {
 		pairCmd(a), acceptCmd(a), rejectCmd(a), peersCmd(a), revokeCmd(a), eventsCmd(a),
 		msgCmd(a), historyCmd(a),
 		sendCmd(a), transfersCmd(a), acceptFileCmd(a), cancelTransferCmd(a),
+		clipboardCmd(a),
 	)
 	return root
 }
@@ -98,7 +99,7 @@ func daemonCmd(a *app) *cobra.Command {
 			}
 			level, _ := cfg.SlogLevel()
 			log := slog.New(slog.NewTextHandler(a.errOut, &slog.HandlerOptions{Level: level}))
-			d, err := daemon.New(daemon.Options{Paths: p, Config: cfg, Logger: log})
+			d, err := daemon.New(daemon.Options{Paths: p, Config: cfg, Logger: log, Clipboard: a.clipboard})
 			if err != nil {
 				return err
 			}
@@ -461,6 +462,8 @@ func formatEvent(ev ipc.Event, now time.Time) string {
 		return fmt.Sprintf("%s message %s to %s: %s", ts, shortID(ev.Chat.ID), who, ev.Chat.Status)
 	case ev.Transfer != nil:
 		return ts + " " + formatTransferEvent(ev.Kind, *ev.Transfer, who)
+	case ev.Clipboard != nil:
+		return ts + " " + formatClipboardEvent(*ev.Clipboard, who)
 	}
 	line := fmt.Sprintf("%s %s %s", ts, ev.Kind, ev.Peer)
 	if ev.Alias != "" {
@@ -636,4 +639,49 @@ func humanBytes(n uint64) string {
 		exp++
 	}
 	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
+}
+
+func clipboardCmd(a *app) *cobra.Command {
+	return callCmd(a, "clipboard [on|off]", "Show or switch clipboard sync with paired devices", cobra.MaximumNArgs(1),
+		func(ctx context.Context, c *ipc.Client, args []string) error {
+			var p ipc.ClipboardParams
+			if len(args) == 1 {
+				var on bool
+				switch strings.ToLower(args[0]) {
+				case "on":
+					on = true
+				case "off":
+				default:
+					return fmt.Errorf("expected on or off, got %q", args[0])
+				}
+				p.Enabled = &on
+			}
+			var st ipc.ClipboardStatus
+			if err := c.Call(ctx, ipc.MethodClipboard, p, &st); err != nil {
+				return err
+			}
+			switch {
+			case !st.Available:
+				fmt.Fprintln(a.out, "Clipboard sync is unavailable: no clipboard was found on this system.")
+			case st.Enabled:
+				fmt.Fprintf(a.out, "Clipboard sync is on (%s).\n", st.Backend)
+			default:
+				fmt.Fprintf(a.out, "Clipboard sync is off (%s). Turn it on with `ghostlink clipboard on`.\n", st.Backend)
+			}
+			if p.Enabled != nil && st.Available {
+				fmt.Fprintln(a.out, "This lasts until the daemon restarts; set `clipboard: true` or `false` in config.yaml to keep it.")
+			}
+			return nil
+		})
+}
+
+func formatClipboardEvent(c ipc.ClipboardInfo, who string) string {
+	kind := "text"
+	if c.MIME != "text/plain" {
+		kind = "image"
+	}
+	if c.Direction == ipc.DirectionIn {
+		return fmt.Sprintf("clipboard from %s (%s, %s)", who, kind, humanBytes(uint64(c.Size)))
+	}
+	return fmt.Sprintf("clipboard sent to %s (%s, %s)", who, kind, humanBytes(uint64(c.Size)))
 }

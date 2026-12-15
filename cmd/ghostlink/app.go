@@ -15,6 +15,7 @@ import (
 
 	"golang.org/x/term"
 
+	"github.com/hamonn/ghostlink/internal/clipboard"
 	"github.com/hamonn/ghostlink/internal/config"
 	"github.com/hamonn/ghostlink/internal/crypto"
 	"github.com/hamonn/ghostlink/internal/ipc"
@@ -39,6 +40,8 @@ type app struct {
 
 	home    string                  // --home flag
 	kdfOpts []crypto.KeystoreOption // tests use cheap Argon2 parameters
+	// clipboard overrides the daemon's clipboard backend (tests); nil detects it.
+	clipboard func() (clipboard.Backend, error)
 }
 
 func newApp(in io.Reader, out, errOut io.Writer, env config.Env) *app {

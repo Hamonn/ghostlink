@@ -14,6 +14,7 @@ import (
 
 	"go.uber.org/goleak"
 
+	"github.com/hamonn/ghostlink/internal/clipboard"
 	"github.com/hamonn/ghostlink/internal/config"
 	"github.com/hamonn/ghostlink/internal/crypto"
 	"github.com/hamonn/ghostlink/internal/ipc"
@@ -61,6 +62,7 @@ func cli(ctx context.Context, env mapEnv, stdin string, args ...string) result {
 	var out, errOut lockedBuffer
 	a := newApp(strings.NewReader(stdin), &out, &errOut, env)
 	a.kdfOpts = []crypto.KeystoreOption{crypto.WithArgon2Params(1, 8*1024, 1)}
+	a.clipboard = func() (clipboard.Backend, error) { return nil, clipboard.ErrUnavailable } // never the real one
 	code := run(ctx, args, a)
 	return result{out: out.String(), err: errOut.String(), code: code}
 }
@@ -544,5 +546,31 @@ func TestFormatTransferEvents(t *testing.T) {
 	}
 	if progress(ipc.TransferInfo{}) != "-" {
 		t.Error("progress of an empty transfer")
+	}
+}
+
+func TestClipboardCommand(t *testing.T) {
+	env := newHome(t)
+	mustCLI(t, env, pass+"\n"+pass+"\n", "init")
+	startDaemon(t, env)
+	mustCLI(t, env, pass+"\n", "unlock")
+
+	if out := mustCLI(t, env, "", "clipboard"); !strings.Contains(out, "unavailable") {
+		t.Errorf("clipboard status = %q", out)
+	}
+	if r := cli(context.Background(), env, "", "clipboard", "on"); r.code == 0 || !strings.Contains(r.err, "no clipboard") {
+		t.Errorf("clipboard on: exit %d, stderr %q", r.code, r.err)
+	}
+	if r := cli(context.Background(), env, "", "clipboard", "maybe"); r.code == 0 {
+		t.Error("clipboard maybe succeeded")
+	}
+}
+
+func TestFormatClipboardEvent(t *testing.T) {
+	if got := formatClipboardEvent(ipc.ClipboardInfo{Direction: ipc.DirectionIn, MIME: "text/plain", Size: 12}, "bob"); got != "clipboard from bob (text, 12 B)" {
+		t.Errorf("incoming = %q", got)
+	}
+	if got := formatClipboardEvent(ipc.ClipboardInfo{Direction: ipc.DirectionOut, MIME: "image/png", Size: 2048}, "bob"); got != "clipboard sent to bob (image, 2.0 KiB)" {
+		t.Errorf("outgoing = %q", got)
 	}
 }

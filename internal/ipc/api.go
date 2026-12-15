@@ -28,7 +28,9 @@ const (
 	MethodTransfers      = "transfers"
 	MethodAcceptFile     = "accept_file"
 	MethodCancelTransfer = "cancel_transfer"
-	MethodSubscribe      = "subscribe" // handled by Server itself
+
+	MethodClipboard = "clipboard"
+	MethodSubscribe = "subscribe" // handled by Server itself
 )
 
 // Error is a failure reported by the daemon. Errors compare equal (errors.Is)
@@ -68,8 +70,9 @@ var (
 	ErrSASChanged      = &Error{Code: "sas_changed", Message: "the pairing session changed since its words were shown; compare again"}
 	ErrDatabaseLocked  = &Error{Code: "database_locked", Message: "the database is in use by another GhostLink process"}
 	// ErrNoTransfer shares ErrNotFound's code, so errors.Is matches either.
-	ErrNoTransfer = &Error{Code: "not_found", Message: "no such transfer"}
-	ErrInternal   = &Error{Code: "internal", Message: "internal daemon error (see daemon log)"}
+	ErrNoTransfer  = &Error{Code: "not_found", Message: "no such transfer"}
+	ErrNoClipboard = &Error{Code: "clipboard_unavailable", Message: "no clipboard is available to this daemon"}
+	ErrInternal    = &Error{Code: "internal", Message: "internal daemon error (see daemon log)"}
 )
 
 // Local (client-side) failures.
@@ -103,17 +106,21 @@ const (
 	EventTransferDone      EventKind = "transfer_done"     // incoming: Path is where it was saved
 	EventTransferFailed    EventKind = "transfer_failed"   // Reason says why
 	EventTransferCancelled EventKind = "transfer_cancelled"
+
+	// Clipboard sync (Clipboard set; never the content).
+	EventClipboard EventKind = "clipboard"
 )
 
 // Event is pushed to subscribers.
 type Event struct {
-	Kind     EventKind     `cbor:"1,keyasint"`
-	Peer     string        `cbor:"2,keyasint,omitempty"`
-	Alias    string        `cbor:"3,keyasint,omitempty"`
-	Remote   string        `cbor:"4,keyasint,omitempty"`
-	SAS      *SASInfo      `cbor:"5,keyasint,omitempty"`
-	Chat     *ChatEntry    `cbor:"6,keyasint,omitempty"`
-	Transfer *TransferInfo `cbor:"7,keyasint,omitempty"`
+	Kind      EventKind      `cbor:"1,keyasint"`
+	Peer      string         `cbor:"2,keyasint,omitempty"`
+	Alias     string         `cbor:"3,keyasint,omitempty"`
+	Remote    string         `cbor:"4,keyasint,omitempty"`
+	SAS       *SASInfo       `cbor:"5,keyasint,omitempty"`
+	Chat      *ChatEntry     `cbor:"6,keyasint,omitempty"`
+	Transfer  *TransferInfo  `cbor:"7,keyasint,omitempty"`
+	Clipboard *ClipboardInfo `cbor:"8,keyasint,omitempty"`
 }
 
 // StatusResult answers MethodStatus.
@@ -256,4 +263,23 @@ type TransferRef struct {
 // TransfersResult answers MethodTransfers.
 type TransfersResult struct {
 	Transfers []TransferInfo `cbor:"1,keyasint,omitempty"`
+}
+
+// ClipboardInfo describes one synced clipboard item (never its content).
+type ClipboardInfo struct {
+	Direction string `cbor:"1,keyasint"` // DirectionIn (applied) / DirectionOut (sent)
+	MIME      string `cbor:"2,keyasint"`
+	Size      int    `cbor:"3,keyasint"`
+}
+
+// ClipboardParams optionally switches clipboard sync on or off.
+type ClipboardParams struct {
+	Enabled *bool `cbor:"1,keyasint,omitempty"`
+}
+
+// ClipboardStatus answers MethodClipboard.
+type ClipboardStatus struct {
+	Available bool   `cbor:"1,keyasint"`
+	Enabled   bool   `cbor:"2,keyasint"`
+	Backend   string `cbor:"3,keyasint,omitempty"`
 }

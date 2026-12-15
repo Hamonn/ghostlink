@@ -51,6 +51,14 @@ func (n *node) call(ctx context.Context, method string, params ipc.Params, local
 		return n.sendFile(p)
 	case ipc.MethodTransfers:
 		return n.transfers()
+	case ipc.MethodClipboard:
+		var p ipc.ClipboardParams
+		if len(params) > 0 {
+			if err := params.Decode(&p); err != nil {
+				return nil, err
+			}
+		}
+		return n.clipboardStatus(p)
 	case ipc.MethodAcceptFile, ipc.MethodCancelTransfer:
 		var p ipc.TransferRef
 		if err := params.Decode(&p); err != nil {

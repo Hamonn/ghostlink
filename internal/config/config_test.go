@@ -113,9 +113,9 @@ func TestLoadParsesAndValidates(t *testing.T) {
 	}{
 		{
 			name: "overrides",
-			yaml: "listen_addr: \"127.0.0.1:4242\"\ndownloads_dir: /tmp/dl\nephemeral_chat: true\nmdns: false\nlog_level: debug\nauto_accept_files: true\n",
+			yaml: "listen_addr: \"127.0.0.1:4242\"\ndownloads_dir: /tmp/dl\nephemeral_chat: true\nmdns: false\nlog_level: debug\nauto_accept_files: true\nclipboard: true\n",
 			check: func(t *testing.T, c Config) {
-				if c.ListenAddr != "127.0.0.1:4242" || c.DownloadsDir != "/tmp/dl" || !c.EphemeralChat || c.MDNSEnabled() || c.LogLevel != "debug" || !c.AutoAcceptFiles {
+				if c.ListenAddr != "127.0.0.1:4242" || c.DownloadsDir != "/tmp/dl" || !c.EphemeralChat || c.MDNSEnabled() || c.LogLevel != "debug" || !c.AutoAcceptFiles || !c.Clipboard {
 					t.Errorf("unexpected config %+v", c)
 				}
 			},

@@ -14,6 +14,7 @@ import (
 	"os"
 	"sync"
 
+	"github.com/hamonn/ghostlink/internal/clipboard"
 	"github.com/hamonn/ghostlink/internal/config"
 	"github.com/hamonn/ghostlink/internal/crypto"
 	"github.com/hamonn/ghostlink/internal/ipc"
@@ -31,6 +32,8 @@ type Options struct {
 	// LocalAddrs lists this host's addresses for invites; nil enumerates the
 	// network interfaces.
 	LocalAddrs func() ([]Addr, error)
+	// Clipboard opens the clipboard backend; nil detects the platform's.
+	Clipboard func() (clipboard.Backend, error)
 }
 
 // Daemon serves the ipc API. It implements ipc.Handler and ipc.EventSource.
@@ -58,6 +61,9 @@ func New(opts Options) (*Daemon, error) {
 	}
 	if opts.LocalAddrs == nil {
 		opts.LocalAddrs = interfaceAddrs
+	}
+	if opts.Clipboard == nil {
+		opts.Clipboard = clipboard.Detect
 	}
 	return &Daemon{opts: opts, log: opts.Logger, hub: newHub()}, nil
 }
@@ -89,6 +95,7 @@ var unlockedMethods = map[string]bool{
 	ipc.MethodReject: true, ipc.MethodPeers: true, ipc.MethodRevoke: true,
 	ipc.MethodSend: true, ipc.MethodHistory: true,
 	ipc.MethodSendFile: true, ipc.MethodTransfers: true, ipc.MethodAcceptFile: true, ipc.MethodCancelTransfer: true,
+	ipc.MethodClipboard: true,
 }
 
 // Call implements ipc.Handler.
