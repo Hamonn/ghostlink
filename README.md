@@ -96,7 +96,7 @@ To try two nodes on one machine, give each its own directory with
 | `daemon [--unlock]` | Run the node in the foreground |
 | `unlock` | Unlock a running daemon's identity |
 | `status` | Node ID, listen address, peer counts |
-| `invite [--qr=false]` | Print an invite for another device |
+| `invite [--copy] [--qr=false]` | Print an invite for another device (`--copy` also puts it on the clipboard) |
 | `pair <invite> [--addr host:port] [--alias name]` | Pair with the device behind an invite |
 | `accept [peer] [--alias name]` / `reject <peer>` | Answer a device that is pairing with this one |
 | `peers` | List paired and pending devices |

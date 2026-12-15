@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"net/netip"
 	"strings"
+	"sync"
 
 	"github.com/fxamacker/cbor/v2"
 	"github.com/hamonn/ghostlink/internal/crypto"
@@ -43,9 +44,12 @@ var (
 	ErrTooLong            = errors.New("invite: invite string too long")
 	ErrMalformed          = errors.New("invite: malformed invite")
 	ErrChecksum           = errors.New("invite: checksum mismatch (typo or truncated invite?)")
-	ErrNodeIDMismatch     = errors.New("invite: node ID does not match public key")
-	ErrTooManyAddrs       = errors.New("invite: too many local addresses")
-	ErrInvalidAddr        = errors.New("invite: invalid address")
+	// ErrTruncated (which also matches ErrChecksum) reports an invite shorter
+	// than any complete one: almost always a copy that missed the end.
+	ErrTruncated      = errors.New("invite: the invite is cut off")
+	ErrNodeIDMismatch = errors.New("invite: node ID does not match public key")
+	ErrTooManyAddrs   = errors.New("invite: too many local addresses")
+	ErrInvalidAddr    = errors.New("invite: invalid address")
 )
 
 // Invite is everything a peer needs to dial and authenticate this node.
@@ -181,7 +185,9 @@ func (inv Invite) Encode() (string, error) {
 // Parse decodes and fully validates an invite URI. Surrounding whitespace
 // (e.g. from copy-paste) is ignored.
 func Parse(s string) (Invite, error) {
-	s = strings.TrimSpace(s)
+	// Invites never contain whitespace: drop all of it, so an invite that a
+	// terminal wrapped onto several lines still parses.
+	s = strings.Join(strings.Fields(s), "")
 	if len(s) > MaxLength {
 		return Invite{}, fmt.Errorf("%w: %d chars", ErrTooLong, len(s))
 	}
@@ -198,6 +204,13 @@ func Parse(s string) (Invite, error) {
 	}
 
 	payload, err := decodeChecked(body)
+	if errors.Is(err, ErrChecksum) {
+		if shortest := minBodyLen(); len(body) < shortest {
+			return Invite{}, fmt.Errorf("%w (%w): it has %d characters after %q but a complete invite has at least %d; "+
+				"it was probably cut off when copying. Copy the whole line, or use `ghostlink invite --copy`",
+				ErrTruncated, ErrChecksum, len(body), Prefix, shortest)
+		}
+	}
 	if err != nil {
 		return Invite{}, err
 	}
@@ -217,6 +230,21 @@ func Parse(s string) (Invite, error) {
 	}
 	return inv, nil
 }
+
+// minBodyLen is the length of the shortest complete invite body (one with
+// no addresses), less a little slack for Base58's variable length.
+var minBodyLen = sync.OnceValue(func() int {
+	inv, err := New([crypto.KeySize]byte{1}, nil, netip.AddrPort{})
+	if err != nil {
+		panic(fmt.Sprintf("invite: reference invite: %v", err)) // static input
+	}
+	s, err := inv.Encode()
+	if err != nil {
+		panic(fmt.Sprintf("invite: reference invite: %v", err))
+	}
+	const slack = 2
+	return len(s) - len(Prefix) - slack
+})
 
 func decodeChecked(body string) ([]byte, error) {
 	raw, err := base58.Decode(body)

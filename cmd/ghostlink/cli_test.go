@@ -664,3 +664,66 @@ func TestTUIWithoutDaemon(t *testing.T) {
 		t.Fatalf("tui without daemon: exit %d, stderr %q", r.code, r.err)
 	}
 }
+
+// recordingClipboard records what the CLI copies.
+type recordingClipboard struct {
+	mu     sync.Mutex
+	copied []string
+}
+
+func (r *recordingClipboard) Name() string { return "recording" }
+func (r *recordingClipboard) Write(_ context.Context, it clipboard.Item) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.copied = append(r.copied, string(it.Data))
+	return nil
+}
+func (r *recordingClipboard) Watch(context.Context) (<-chan clipboard.Item, error) {
+	ch := make(chan clipboard.Item)
+	close(ch)
+	return ch, nil
+}
+
+func TestInviteCopy(t *testing.T) {
+	env := newHome(t)
+	mustCLI(t, env, pass+"\n"+pass+"\n", "init")
+	startDaemon(t, env)
+	mustCLI(t, env, pass+"\n", "unlock")
+	clip := &recordingClipboard{}
+
+	var out, errOut lockedBuffer
+	a := newApp(strings.NewReader(""), &out, &errOut, env)
+	a.clipboard = func() (clipboard.Backend, error) { return clip, nil }
+	code := run(context.Background(), []string{"invite", "--qr=false", "--copy"}, a)
+
+	if code != 0 {
+		t.Fatalf("invite --copy: exit %d, stderr %q", code, errOut.String())
+	}
+	if len(clip.copied) != 1 || clip.copied[0] != lastField(out.String()) {
+		t.Fatalf("copied %q, printed %q", clip.copied, lastField(out.String()))
+	}
+	if !strings.Contains(errOut.String(), "copied to the clipboard") {
+		t.Errorf("no confirmation: %q", errOut.String())
+	}
+
+	r := cli(context.Background(), env, "", "invite", "--qr=false", "--copy") // no clipboard here
+	if r.code != 0 || !strings.Contains(r.err, "could not copy") || !strings.HasPrefix(lastField(r.out), "ghostlink://") {
+		t.Fatalf("invite --copy without a clipboard: exit %d, stdout %q, stderr %q", r.code, r.out, r.err)
+	}
+}
+
+func TestPairExplainsACutOffInvite(t *testing.T) {
+	a, b := newHome(t), newHome(t)
+	for _, env := range []mapEnv{a, b} {
+		mustCLI(t, env, pass+"\n"+pass+"\n", "init")
+		startDaemon(t, env)
+		mustCLI(t, env, pass+"\n", "unlock")
+	}
+	inv := lastField(mustCLI(t, b, "", "invite", "--qr=false"))
+
+	r := cli(context.Background(), a, "", "pair", inv[:len(inv)/2])
+
+	if r.code == 0 || !strings.Contains(r.err, "cut off") || !strings.Contains(r.err, "--copy") {
+		t.Fatalf("pair with a cut-off invite: exit %d, stderr %q", r.code, r.err)
+	}
+}

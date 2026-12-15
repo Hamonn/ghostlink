@@ -194,7 +194,7 @@ func statusCmd(a *app) *cobra.Command {
 }
 
 func inviteCmd(a *app) *cobra.Command {
-	var qr bool
+	var qr, copyIt bool
 	cmd := callCmd(a, "invite", "Print an invite for another device to pair with", cobra.NoArgs, func(ctx context.Context, c *ipc.Client, _ []string) error {
 		var res ipc.InviteResult
 		if err := c.Call(ctx, ipc.MethodInvite, nil, &res); err != nil {
@@ -204,6 +204,14 @@ func inviteCmd(a *app) *cobra.Command {
 			qrterminal.GenerateHalfBlock(res.Invite, qrterminal.L, a.out)
 		}
 		fmt.Fprintln(a.out, res.Invite)
+		switch {
+		case !copyIt:
+			fmt.Fprintln(a.errOut, "Tip: `ghostlink invite --copy` puts the whole invite on the clipboard.")
+		case a.copyText(ctx, res.Invite) != nil:
+			fmt.Fprintln(a.errOut, "could not copy the invite (no clipboard available); copy the whole line above")
+		default:
+			fmt.Fprintln(a.errOut, "Invite copied to the clipboard: paste it into `ghostlink pair` on the other device.")
+		}
 		if res.Addrs == 0 {
 			fmt.Fprintln(a.errOut, "warning: the invite has no LAN address (no usable interface, or listening on loopback);\n"+
 				"the other device must pass this node's address with `ghostlink pair --addr host:port`")
@@ -211,6 +219,7 @@ func inviteCmd(a *app) *cobra.Command {
 		return nil
 	})
 	cmd.Flags().BoolVar(&qr, "qr", true, "also print the invite as a QR code")
+	cmd.Flags().BoolVar(&copyIt, "copy", false, "also put the invite on the clipboard")
 	return cmd
 }
 

@@ -192,3 +192,17 @@ func (a *app) inReader() io.Reader {
 	}
 	return a.in
 }
+
+// copyText puts text on the local clipboard (the same backend clipboard sync
+// uses: wl-copy on Wayland).
+func (a *app) copyText(ctx context.Context, text string) error {
+	open := a.clipboard
+	if open == nil {
+		open = clipboard.Detect
+	}
+	b, err := open()
+	if err != nil {
+		return err
+	}
+	return b.Write(ctx, clipboard.Item{MIME: clipboard.MIMEText, Data: []byte(text)})
+}

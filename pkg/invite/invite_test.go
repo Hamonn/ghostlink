@@ -246,3 +246,60 @@ func flipChar(s string) string {
 	}
 	return string(b)
 }
+
+func validInvite(t *testing.T) string {
+	t.Helper()
+	inv, err := New([crypto.KeySize]byte{7, 7, 7}, []netip.AddrPort{netip.MustParseAddrPort("192.168.1.20:4242")}, netip.AddrPort{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := inv.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func TestParseExplainsATruncatedInvite(t *testing.T) {
+	s := validInvite(t)
+	cut := s[:len(Prefix)+(len(s)-len(Prefix))/2]
+
+	_, err := Parse(cut)
+
+	if !errors.Is(err, ErrTruncated) || !errors.Is(err, ErrChecksum) {
+		t.Fatalf("Parse(truncated) error = %v, want ErrTruncated (and ErrChecksum)", err)
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "cut off") || !strings.Contains(msg, "--copy") {
+		t.Errorf("message does not explain the problem: %q", msg)
+	}
+}
+
+func TestParseReportsAMistypedInviteAsSuch(t *testing.T) {
+	s := []byte(validInvite(t))
+	i := len(s) - 3
+	if s[i] == 'a' {
+		s[i] = 'b'
+	} else {
+		s[i] = 'a'
+	}
+
+	_, err := Parse(string(s))
+
+	if !errors.Is(err, ErrChecksum) || errors.Is(err, ErrTruncated) {
+		t.Fatalf("Parse(mistyped) error = %v, want ErrChecksum only", err)
+	}
+}
+
+func TestParseJoinsAnInviteSplitAcrossLines(t *testing.T) {
+	s := validInvite(t)
+	mid := len(s) / 2
+	wrapped := s[:mid] + "\n  " + s[mid:] + " \n"
+
+	got, err := Parse(wrapped)
+
+	want, _ := Parse(s)
+	if err != nil || got.NodeID != want.NodeID {
+		t.Fatalf("Parse(wrapped) = %v, %v", got.NodeID, err)
+	}
+}
