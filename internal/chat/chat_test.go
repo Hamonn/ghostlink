@@ -414,3 +414,32 @@ func TestRepeatedAndWrongDirectionAcksAreSilent(t *testing.T) {
 		}
 	}
 }
+
+// A coarse clock (Windows) gives quick messages the same time; the outbox
+// must still keep them in the order they were sent.
+func TestMessagesKeepOrderWhenTheClockDoesNotAdvance(t *testing.T) {
+	st := storage.OpenMemory()
+	t.Cleanup(func() { _ = st.Close() })
+	frozen := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
+	svc := New(Config{Store: st.Chat, Now: func() time.Time { return frozen },
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+
+	want := []string{"one", "two", "three", "four", "five", "six"}
+	for _, text := range want {
+		if _, err := svc.Send(bob, text); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	queued, err := st.Chat.Undelivered(bob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, m := range queued {
+		got = append(got, m.Text)
+	}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("outbox order = %v, want %v", got, want)
+	}
+}

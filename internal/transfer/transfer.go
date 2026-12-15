@@ -324,6 +324,13 @@ func (s *Service) Cancel(id protocol.ID) error {
 	if s.resolveOffer(id, false) == nil {
 		return nil
 	}
+	// A finished (failed) transfer is dismissed even if its run is still
+	// winding down: the outcome was stored before it was announced.
+	if tr, err := s.cfg.Store.Get(id); err == nil && tr.State != storage.TransferActive {
+		s.cancelRunning(id)
+		s.removeStaging(tr)
+		return s.cfg.Store.Delete(id)
+	}
 	if s.cancelRunning(id) {
 		return nil
 	}

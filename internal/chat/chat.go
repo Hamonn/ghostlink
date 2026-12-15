@@ -96,8 +96,9 @@ type Service struct {
 	log    *slog.Logger
 	now    func() time.Time
 
-	mu    sync.Mutex
-	links map[crypto.NodeID]map[chan struct{}]struct{} // wake channels of active links
+	mu        sync.Mutex
+	links     map[crypto.NodeID]map[chan struct{}]struct{} // wake channels of active links
+	lastStamp time.Time                                    // newest SentAt handed out
 }
 
 // New returns a Service.
@@ -141,13 +142,27 @@ func (s *Service) Send(peer crypto.NodeID, text string) (storage.ChatMessage, er
 	}
 	m := storage.ChatMessage{
 		ID: id, Peer: peer, Direction: storage.Outgoing, Text: text,
-		SentAt: s.now(), Status: storage.StatusPending,
+		SentAt: s.stamp(), Status: storage.StatusPending,
 	}
 	if err := s.store.Append(m); err != nil {
 		return storage.ChatMessage{}, fmt.Errorf("chat: store message: %w", err)
 	}
 	s.wake(peer)
 	return m, nil
+}
+
+// stamp returns a send time later than any handed out before. Messages are
+// ordered by that time, and a coarse clock (Windows) would otherwise give
+// quick messages equal times and so a random order.
+func (s *Service) stamp() time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t := s.now()
+	if !t.After(s.lastStamp) {
+		t = s.lastStamp.Add(time.Nanosecond)
+	}
+	s.lastStamp = t
+	return t
 }
 
 func (s *Service) register(peer crypto.NodeID) chan struct{} {

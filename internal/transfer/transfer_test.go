@@ -659,3 +659,35 @@ func TestEarlyAnswerFromReceiver(t *testing.T) {
 		t.Fatalf("earlyAnswer(err) = %v, want io.EOF", err)
 	}
 }
+
+// A failed transfer is announced just before its run has wound down;
+// dismissing it in that window must still delete it.
+func TestDismissFailedTransferWhileItsRunWindsDown(t *testing.T) {
+	a := newSide(t, false)
+	src, _ := randomFile(t, 1000)
+	info, err := a.svc.Send(bob, src) // bob is offline: queued
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr, err := a.svc.cfg.Store.Get(info.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr.State = storage.TransferFailed
+	if err := a.svc.cfg.Store.Put(tr); err != nil {
+		t.Fatal(err)
+	}
+	r, _ := a.svc.claimFor(tr.ID, bob, false, func() {}) // the run, still winding down
+	if r == nil {
+		t.Fatal("could not simulate a running attempt")
+	}
+	defer a.svc.release(tr.ID)
+
+	if err := a.svc.Cancel(tr.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	if list, _ := a.svc.List(); len(list) != 0 {
+		t.Errorf("failed transfer not dismissed: %+v", list)
+	}
+}
