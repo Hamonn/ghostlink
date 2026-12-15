@@ -19,6 +19,11 @@ import (
 	"github.com/hamonn/ghostlink/internal/config"
 	"github.com/hamonn/ghostlink/internal/crypto"
 	"github.com/hamonn/ghostlink/internal/ipc"
+	"github.com/hamonn/ghostlink/pkg/invite"
+	"github.com/pion/stun/v3"
+	"net"
+	"net/netip"
+	"slices"
 )
 
 func TestMain(m *testing.M) {
@@ -80,9 +85,19 @@ func start(t *testing.T, paths config.Paths) *testNode {
 
 func startWith(t *testing.T, paths config.Paths, clip func() (clipboard.Backend, error)) *testNode {
 	t.Helper()
+	return startConfigured(t, paths, clip, nil)
+}
+
+// startConfigured starts a daemon; tests never contact real STUN servers.
+func startConfigured(t *testing.T, paths config.Paths, clip func() (clipboard.Backend, error), mutate func(*config.Config)) *testNode {
+	t.Helper()
 	cfg := config.Default(paths)
 	cfg.ListenAddr = "127.0.0.1:0"
 	cfg.MDNS = false
+	cfg.STUNServers = nil
+	if mutate != nil {
+		mutate(&cfg)
+	}
 	d, err := New(Options{
 		Paths:      paths,
 		Config:     cfg,
@@ -681,5 +696,74 @@ func TestClipboardUnavailable(t *testing.T) {
 	}
 	if !errors.Is(err, ipc.ErrNoClipboard) {
 		t.Errorf("enabling error = %v, want ErrNoClipboard", err)
+	}
+}
+
+// fakeSTUN answers Binding requests with mapped.
+func fakeSTUN(t *testing.T, mapped netip.AddrPort) string {
+	t.Helper()
+	conn, err := net.ListenUDP("udp", net.UDPAddrFromAddrPort(netip.MustParseAddrPort("127.0.0.1:0")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		buf := make([]byte, 1500)
+		for {
+			n, from, err := conn.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			req := &stun.Message{Raw: append([]byte(nil), buf[:n]...)}
+			if req.Decode() != nil || req.Type != stun.BindingRequest {
+				continue
+			}
+			resp, err := stun.Build(stun.NewTransactionIDSetter(req.TransactionID), stun.BindingSuccess,
+				&stun.XORMappedAddress{IP: mapped.Addr().AsSlice(), Port: int(mapped.Port())})
+			if err == nil {
+				_, _ = conn.WriteToUDP(resp.Raw, from)
+			}
+		}
+	}()
+	t.Cleanup(func() { _ = conn.Close(); <-done })
+	return conn.LocalAddr().String()
+}
+
+func TestPublicAddressFromSTUNReachesStatusInviteAndPeers(t *testing.T) {
+	mapped := netip.MustParseAddrPort("203.0.113.9:41000")
+	server := fakeSTUN(t, mapped)
+	noClip := func() (clipboard.Backend, error) { return nil, clipboard.ErrUnavailable }
+	a := startConfigured(t, newHome(t, true), noClip, func(c *config.Config) { c.STUNServers = []string{server} })
+	b := start(t, newHome(t, true))
+	aStatus, bStatus := a.unlock(t), b.unlock(t)
+
+	deadline := time.Now().Add(waitTimeout)
+	for aStatus.PublicAddr != mapped.String() {
+		if time.Now().After(deadline) {
+			t.Fatalf("status never showed the public address: %+v", aStatus)
+		}
+		time.Sleep(20 * time.Millisecond)
+		a.call(t, ipc.MethodStatus, nil, &aStatus)
+	}
+	var inv ipc.InviteResult
+	a.call(t, ipc.MethodInvite, nil, &inv)
+	parsed, err := invite.Parse(inv.Invite)
+	if err != nil || parsed.PublicAddr != mapped {
+		t.Fatalf("invite public address = %v, %v; want %v", parsed.PublicAddr, err, mapped)
+	}
+
+	pair(t, a, b, aStatus, bStatus)
+
+	for {
+		var peers ipc.PeersResult
+		b.call(t, ipc.MethodPeers, nil, &peers)
+		if len(peers.Trusted) == 1 && slices.Contains(peers.Trusted[0].Endpoints, mapped.String()) {
+			return
+		}
+		if time.Now().After(deadline.Add(waitTimeout)) {
+			t.Fatalf("b never learned a's public endpoint: %+v", peers.Trusted)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }

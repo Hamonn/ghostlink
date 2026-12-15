@@ -5,7 +5,9 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -41,7 +43,14 @@ type node struct {
 
 	mu      sync.Mutex
 	pending map[crypto.NodeID]*transport.Session // awaiting our SAS confirmation
+	public  netip.AddrPort                       // from STUN; zero if unknown
+
+	localAddrs func() ([]Addr, error)
 }
+
+// stunRefresh is how often the public address is checked again (NAT
+// mappings and home IPs change).
+const stunRefresh = 5 * time.Minute
 
 func startNode(id *crypto.Identity, opts Options, h *hub, log *slog.Logger) (*node, error) {
 	var sopts []storage.Option
@@ -89,6 +98,12 @@ func startNode(id *crypto.Identity, opts Options, h *hub, log *slog.Logger) (*no
 		return nil, err
 	}
 	n.tr = tr
+	n.localAddrs = opts.LocalAddrs
+	n.advertise()
+	if len(opts.Config.STUNServers) > 0 {
+		servers := slices.Clone(opts.Config.STUNServers)
+		n.wg.Go(func() { n.followPublicAddr(ctx, servers) })
+	}
 	n.startClipboard(ctx, opts)
 	n.wg.Go(n.pump)
 	if opts.Config.MDNSEnabled() {
@@ -205,6 +220,9 @@ func (n *node) status(st ipc.StatusResult) (ipc.StatusResult, error) {
 	st.Unlocked = true
 	st.NodeID = n.self.String()
 	st.ListenAddr = n.tr.Addr().String()
+	if pub := n.publicAddr(); pub.IsValid() {
+		st.PublicAddr = pub.String()
+	}
 	st.Peers = len(peers)
 	for _, p := range peers {
 		if n.online(p.NodeID) {
@@ -430,4 +448,49 @@ func (n *node) clipboardStatus(p ipc.ClipboardParams) (ipc.ClipboardStatus, erro
 		n.clip.SetEnabled(*p.Enabled)
 	}
 	return ipc.ClipboardStatus{Available: true, Enabled: n.clip.Enabled(), Backend: n.clip.Backend()}, nil
+}
+
+// followPublicAddr learns this node's public address via STUN now and every
+// stunRefresh, re-advertising when it changes.
+func (n *node) followPublicAddr(ctx context.Context, servers []string) {
+	for {
+		addr, err := n.tr.DiscoverPublic(ctx, servers)
+		switch {
+		case err != nil && ctx.Err() == nil:
+			n.log.Info("public address unknown (STUN)", "err", err)
+		case err == nil:
+			n.mu.Lock()
+			changed := addr != n.public
+			n.public = addr
+			n.mu.Unlock()
+			if changed {
+				n.log.Info("public address", "addr", addr.String())
+				n.advertise()
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(stunRefresh):
+		}
+	}
+}
+
+func (n *node) publicAddr() netip.AddrPort {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.public
+}
+
+// advertise tells peers where this node can be reached: LAN addresses and,
+// when known, the public one.
+func (n *node) advertise() {
+	addrs, err := inviteAddrs(n.tr.Addr(), n.localAddrs)
+	if err != nil {
+		n.log.Debug("list local addresses", "err", err)
+	}
+	if pub := n.publicAddr(); pub.IsValid() {
+		addrs = append(addrs, pub)
+	}
+	n.tr.SetAdvertised(addrs)
 }

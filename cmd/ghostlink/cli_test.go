@@ -76,7 +76,7 @@ func newHome(t *testing.T) mapEnv {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	cfg := "listen_addr: \"127.0.0.1:0\"\nmdns: false\nlog_level: error\n"
+	cfg := "listen_addr: \"127.0.0.1:0\"\nmdns: false\nlog_level: error\nstun_servers: []\n"
 	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}

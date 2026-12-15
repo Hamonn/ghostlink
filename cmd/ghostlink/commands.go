@@ -186,8 +186,11 @@ func statusCmd(a *app) *cobra.Command {
 		case !st.Unlocked:
 			fmt.Fprintln(a.out, "Locked: run `ghostlink unlock`.")
 		default:
-			fmt.Fprintf(a.out, "Node ID:   %s\nListening: %s\nPeers:     %d trusted, %d online, %d awaiting confirmation\n",
-				st.NodeID, st.ListenAddr, st.Peers, st.Online, st.Pending)
+			fmt.Fprintf(a.out, "Node ID:   %s\nListening: %s\n", st.NodeID, st.ListenAddr)
+			if st.PublicAddr != "" {
+				fmt.Fprintf(a.out, "Public:    %s\n", st.PublicAddr)
+			}
+			fmt.Fprintf(a.out, "Peers:     %d trusted, %d online, %d awaiting confirmation\n", st.Peers, st.Online, st.Pending)
 		}
 		return nil
 	})

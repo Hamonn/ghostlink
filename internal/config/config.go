@@ -9,10 +9,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -124,7 +126,14 @@ type Config struct {
 	// Clipboard syncs the clipboard with paired devices (off by default: the
 	// clipboard often holds secrets). `ghostlink clipboard on|off` toggles it.
 	Clipboard bool `yaml:"clipboard"`
+	// STUNServers ("host:port") tell this node its public address, so peers
+	// can reach it over the internet. They learn that address (nothing else);
+	// an empty list turns it off.
+	STUNServers []string `yaml:"stun_servers"`
 }
+
+// DefaultSTUNServers are well-known public STUN servers.
+var DefaultSTUNServers = []string{"stun.l.google.com:19302", "stun.cloudflare.com:3478"}
 
 // Default returns the configuration used when no file exists.
 func Default(p Paths) Config {
@@ -133,6 +142,7 @@ func Default(p Paths) Config {
 		DownloadsDir: p.Downloads,
 		MDNS:         true,
 		LogLevel:     "info",
+		STUNServers:  slices.Clone(DefaultSTUNServers),
 	}
 }
 
@@ -185,6 +195,11 @@ func (c Config) Validate() error {
 	}
 	if !filepath.IsAbs(c.DownloadsDir) {
 		return fmt.Errorf("%w: downloads_dir must be absolute, got %q", ErrInvalid, c.DownloadsDir)
+	}
+	for _, s := range c.STUNServers {
+		if _, _, err := net.SplitHostPort(s); err != nil {
+			return fmt.Errorf("%w: stun_servers entry %q (want host:port): %w", ErrInvalid, s, err)
+		}
 	}
 	_, err := c.SlogLevel()
 	return err

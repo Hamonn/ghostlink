@@ -12,6 +12,7 @@ import (
 	"github.com/hamonn/ghostlink/internal/chat"
 	"github.com/hamonn/ghostlink/internal/crypto"
 	"github.com/hamonn/ghostlink/internal/ipc"
+	"github.com/hamonn/ghostlink/internal/nat"
 	"github.com/hamonn/ghostlink/internal/storage"
 	"github.com/hamonn/ghostlink/internal/transport"
 	"github.com/hamonn/ghostlink/pkg/invite"
@@ -86,7 +87,11 @@ func (n *node) invite(localAddrs func() ([]Addr, error)) (ipc.InviteResult, erro
 	if err != nil {
 		return ipc.InviteResult{}, err
 	}
-	inv, err := invite.New(n.id.NoisePublic, addrs, netip.AddrPort{})
+	public := n.publicAddr()
+	if !nat.Routable(public) {
+		public = netip.AddrPort{} // e.g. carrier-grade NAT: not reachable from outside
+	}
+	inv, err := invite.New(n.id.NoisePublic, addrs, public)
 	if err != nil {
 		return ipc.InviteResult{}, fmt.Errorf("build invite: %w", err)
 	}

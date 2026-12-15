@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -99,7 +100,7 @@ func TestLoadMissingFileReturnsDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
-	if cfg != Default(paths) {
+	if !reflect.DeepEqual(cfg, Default(paths)) {
 		t.Errorf("Load() = %+v, want defaults %+v", cfg, Default(paths))
 	}
 }
@@ -158,6 +159,35 @@ func TestSlogLevel(t *testing.T) {
 		c := Config{LogLevel: lvl}
 		if _, err := c.SlogLevel(); err != nil {
 			t.Errorf("SlogLevel(%q) error = %v", lvl, err)
+		}
+	}
+}
+
+func TestSTUNServers(t *testing.T) {
+	tests := []struct {
+		yaml    string
+		want    []string
+		wantErr bool
+	}{
+		{"log_level: info\n", DefaultSTUNServers, false},
+		{"stun_servers: []\n", []string{}, false},
+		{"stun_servers: [\"stun.example.org:3478\"]\n", []string{"stun.example.org:3478"}, false},
+		{"stun_servers: [\"no-port\"]\n", nil, true},
+	}
+	for _, tt := range tests {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(path, []byte(tt.yaml), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load(Paths{ConfigFile: path, Downloads: "/dl"})
+		if tt.wantErr {
+			if !errors.Is(err, ErrInvalid) {
+				t.Errorf("%q: error = %v, want ErrInvalid", tt.yaml, err)
+			}
+			continue
+		}
+		if err != nil || len(cfg.STUNServers) != len(tt.want) || (len(tt.want) > 0 && cfg.STUNServers[0] != tt.want[0]) {
+			t.Errorf("%q: STUNServers = %v, %v; want %v", tt.yaml, cfg.STUNServers, err, tt.want)
 		}
 	}
 }

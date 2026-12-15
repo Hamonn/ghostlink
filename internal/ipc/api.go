@@ -132,6 +132,7 @@ type StatusResult struct {
 	Peers       int    `cbor:"5,keyasint"`
 	Online      int    `cbor:"6,keyasint"`
 	Pending     int    `cbor:"7,keyasint"`
+	PublicAddr  string `cbor:"8,keyasint,omitempty"` // from STUN, if known
 }
 
 // UnlockParams carries the keystore passphrase. It is never logged; the
