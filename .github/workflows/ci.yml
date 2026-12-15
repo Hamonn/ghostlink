@@ -77,6 +77,58 @@ jobs:
           echo "total coverage: ${total}%"
           awk -v t="$total" 'BEGIN { exit !(t >= 80) }'
 
+  install-scripts:
+    name: install script (${{ matrix.os }}, ${{ matrix.shell }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, shell: sh }
+          - { os: windows-latest, shell: powershell } # Windows PowerShell 5.1
+          - { os: windows-latest, shell: pwsh }       # PowerShell 7
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: install, upgrade and uninstall (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -eux
+          sh scripts/install.sh --prefix "$RUNNER_TEMP/a"
+          "$RUNNER_TEMP/a/ghostlink" --help >/dev/null
+          sh scripts/install.sh --prefix "$RUNNER_TEMP/a"     # upgrade in place
+          sh -s -- --prefix "$RUNNER_TEMP/b" < scripts/install.sh   # as with curl | sh
+          "$RUNNER_TEMP/b/ghostlink" --help >/dev/null
+          sh scripts/install.sh --prefix "$RUNNER_TEMP/a" --uninstall
+          test ! -e "$RUNNER_TEMP/a/ghostlink"
+          if sh scripts/install.sh --bogus; then exit 1; fi
+      - name: install, upgrade and uninstall (Windows)
+        if: runner.os == 'Windows'
+        shell: ${{ matrix.shell }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP 'gl'
+          ./scripts/install.ps1 -InstallDir $dir
+          & (Join-Path $dir 'ghostlink.exe') --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'installed binary does not run' }
+          # Upgrade while the old binary is running: it must be renamed aside.
+          $p = Start-Process -FilePath (Join-Path $dir 'ghostlink.exe') -ArgumentList @('--home', (Join-Path $env:RUNNER_TEMP 'glhome'), 'daemon') -PassThru -WindowStyle Hidden
+          Start-Sleep -Seconds 2
+          ./scripts/install.ps1 -InstallDir $dir
+          if (-not (Test-Path (Join-Path $dir 'ghostlink.exe.old'))) { throw 'running binary was not moved aside' }
+          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 1
+          if (-not (([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') -contains $dir)) { throw 'PATH not updated' }
+          ./scripts/install.ps1 -InstallDir $dir -Uninstall
+          if (Test-Path (Join-Path $dir 'ghostlink.exe')) { throw 'uninstall left the binary' }
+          if ((([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') -contains $dir)) { throw 'uninstall left the PATH entry' }
+
   fuzz:
     runs-on: ubuntu-latest
     timeout-minutes: 15
