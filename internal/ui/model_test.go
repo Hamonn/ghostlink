@@ -612,7 +612,8 @@ func TestSendFileFromChat(t *testing.T) {
 	m = drive(t, m, keys("/tmp/report.pdf")...)
 	m = drive(t, m, key(tea.KeyEnter))
 
-	if !api.called("send-file " + bobID + " /tmp/report.pdf") {
+	want, _ := filepath.Abs("/tmp/report.pdf") // D:\tmp\report.pdf on Windows
+	if !api.called("send-file " + bobID + " " + want) {
 		t.Fatalf("calls = %v", api.calls)
 	}
 	if !strings.Contains(view(m), "report.pdf") || strings.Contains(view(m), "file>") {

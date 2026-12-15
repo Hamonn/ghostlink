@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -244,6 +245,9 @@ func TestDaemonUnlocksFromPassphraseFile(t *testing.T) {
 }
 
 func TestPassphraseFileMustBePrivate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no Unix permission bits to check (see docs/THREAT_MODEL.md)")
+	}
 	env := newHome(t)
 	pwFile := filepath.Join(env[config.EnvHome], "pw")
 	if err := os.WriteFile(pwFile, []byte(pass), 0o644); err != nil {

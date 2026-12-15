@@ -82,7 +82,7 @@ func TestResolvePathsLinuxXDG(t *testing.T) {
 }
 
 func TestResolvePathsFallsBackWithoutRuntimeDir(t *testing.T) {
-	env := fakeEnv{vars: map[string]string{}, home: "/home/u", cfgDir: "/home/u/.config"}
+	env := fakeEnv{vars: map[string]string{}, home: absPath("/home/u"), cfgDir: absPath("/home/u/.config")}
 
 	p, err := ResolvePaths(env)
 	if err != nil {
@@ -94,7 +94,7 @@ func TestResolvePathsFallsBackWithoutRuntimeDir(t *testing.T) {
 }
 
 func TestLoadMissingFileReturnsDefaults(t *testing.T) {
-	paths := Paths{ConfigFile: filepath.Join(t.TempDir(), "config.yaml"), Downloads: "/dl"}
+	paths := Paths{ConfigFile: filepath.Join(t.TempDir(), "config.yaml"), Downloads: absPath("/dl")}
 
 	cfg, err := Load(paths)
 	if err != nil {
@@ -106,6 +106,7 @@ func TestLoadMissingFileReturnsDefaults(t *testing.T) {
 }
 
 func TestLoadParsesAndValidates(t *testing.T) {
+	dl := absPath("/tmp/dl")
 	tests := []struct {
 		name    string
 		yaml    string
@@ -114,9 +115,9 @@ func TestLoadParsesAndValidates(t *testing.T) {
 	}{
 		{
 			name: "overrides",
-			yaml: "listen_addr: \"127.0.0.1:4242\"\ndownloads_dir: /tmp/dl\nephemeral_chat: true\nmdns: false\nlog_level: debug\nauto_accept_files: true\nclipboard: true\n",
+			yaml: "listen_addr: \"127.0.0.1:4242\"\ndownloads_dir: '" + dl + "'\nephemeral_chat: true\nmdns: false\nlog_level: debug\nauto_accept_files: true\nclipboard: true\n",
 			check: func(t *testing.T, c Config) {
-				if c.ListenAddr != "127.0.0.1:4242" || c.DownloadsDir != "/tmp/dl" || !c.EphemeralChat || c.MDNSEnabled() || c.LogLevel != "debug" || !c.AutoAcceptFiles || !c.Clipboard {
+				if c.ListenAddr != "127.0.0.1:4242" || c.DownloadsDir != dl || !c.EphemeralChat || c.MDNSEnabled() || c.LogLevel != "debug" || !c.AutoAcceptFiles || !c.Clipboard {
 					t.Errorf("unexpected config %+v", c)
 				}
 			},
@@ -138,7 +139,7 @@ func TestLoadParsesAndValidates(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			cfg, err := Load(Paths{ConfigFile: path, Downloads: "/dl"})
+			cfg, err := Load(Paths{ConfigFile: path, Downloads: absPath("/dl")})
 
 			if tt.wantErr {
 				if !errors.Is(err, ErrInvalid) {
@@ -179,7 +180,7 @@ func TestSTUNServers(t *testing.T) {
 		if err := os.WriteFile(path, []byte(tt.yaml), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		cfg, err := Load(Paths{ConfigFile: path, Downloads: "/dl"})
+		cfg, err := Load(Paths{ConfigFile: path, Downloads: absPath("/dl")})
 		if tt.wantErr {
 			if !errors.Is(err, ErrInvalid) {
 				t.Errorf("%q: error = %v, want ErrInvalid", tt.yaml, err)
@@ -190,4 +191,13 @@ func TestSTUNServers(t *testing.T) {
 			t.Errorf("%q: STUNServers = %v, %v; want %v", tt.yaml, cfg.STUNServers, err, tt.want)
 		}
 	}
+}
+
+// absPath makes a slash path absolute on this OS ("/dl" is not absolute on
+// Windows, which needs a volume).
+func absPath(p string) string {
+	if runtime.GOOS == "windows" {
+		return `C:` + filepath.FromSlash(p)
+	}
+	return p
 }

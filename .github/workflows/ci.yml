@@ -57,7 +57,10 @@ jobs:
       - name: go.mod is tidy
         run: go mod tidy -diff
       - name: install linters
-        run: go install "$STATICCHECK" "$GOSEC" "$GOVULNCHECK"
+        run: |
+          go install "$STATICCHECK"
+          go install "$GOSEC"
+          go install "$GOVULNCHECK"
       - name: staticcheck and gosec (linux, windows, darwin code)
         run: |
           for os in linux windows darwin; do
