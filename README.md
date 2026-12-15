@@ -18,7 +18,7 @@ share the clipboard between your Linux, macOS and Windows machines.
 [Getting started](#getting-started) ·
 [Using the terminal UI](#using-the-terminal-ui) ·
 [Commands](#commands) · [Configuration](#configuration) ·
-[Security](#security) · [Development](#development)
+[Security](#security) · [Development](#development) · [License](#license)
 
 ## What it does
 
@@ -537,3 +537,9 @@ with goreleaser. The stage-by-stage plan is in
 | `pkg/invite` | `ghostlink://v1/` invite encoding |
 | `contrib/` | Startup files for systemd, launchd and Windows |
 | `scripts/` | Install scripts for Linux (`install.sh`) and Windows (`install.ps1`) |
+
+## License
+
+GhostLink is released under the [MIT License](LICENSE): you may use, change
+and share it freely, as long as the copyright notice and license text are
+kept.
