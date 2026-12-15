@@ -51,6 +51,9 @@ few words, then talk directly over QUIC.
 - Frames are limited to 4 MiB. Logs never contain keys, passphrases or
   message text.
 
+The full [threat model](docs/THREAT_MODEL.md) covers what is protected,
+against whom, what leaks by design and the known gaps.
+
 ## Build
 
 Requires Go 1.27 or newer.
@@ -132,11 +135,15 @@ auto_accept_files: false     # accept files from paired devices without asking
 clipboard: false             # sync the clipboard with paired devices
 mdns: true                   # LAN discovery
 log_level: info              # debug, info, warn, error
+stun_servers:                # learn the public address; [] turns it off
+  - stun.l.google.com:19302
+  - stun.cloudflare.com:3478
 ```
 
 To unlock a daemon started at login without a terminal, point
-`GHOSTLINK_PASSPHRASE_FILE` at a file only you can read (mode 0600). Service
-files for systemd and launchd are in [`contrib/`](contrib/).
+`GHOSTLINK_PASSPHRASE_FILE` at a file only you can read (mode 0600). Startup
+files for systemd, launchd and Windows (a logon Scheduled Task) are in
+[`contrib/`](contrib/).
 
 ## Layout
 

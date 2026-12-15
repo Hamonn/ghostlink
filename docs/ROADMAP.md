@@ -1,6 +1,6 @@
 # GhostLink roadmap
 
-Status as of 2026-12-15. Stages 1–8 are done and on `main`; Stage 9 is next.
+Status as of 2026-12-15. All nine stages are done and on `main`.
 
 ## Decisions
 
@@ -32,7 +32,7 @@ Rules for every stage:
 | 6 | Clipboard sync | Done |
 | 7 | Terminal UI | Done |
 | 8 | NAT traversal (internet) | Done (open items below) |
-| 9 | Release hardening | **Next** |
+| 9 | Release hardening | Done |
 
 ---
 
@@ -237,7 +237,29 @@ Open items (not done in this stage):
 - In-process NAT simulator test, and a real two-network test (e.g. a laptop
   on a phone hotspot).
 
-## Stage 9: Release hardening
+## Stage 9: Release hardening — done
+
+What landed:
+- CI (`.github/workflows/ci.yml`): race tests on Linux, macOS and Windows,
+  plus a cgo-free test run (how releases are built); gofmt, `go mod tidy`,
+  staticcheck and gosec for Linux, Windows and macOS code, govulncheck (tool
+  versions pinned); a coverage gate of 80% (83.9% at the time); 60 s of
+  fuzzing per target. Not yet run on GitHub: expect first-run fixes on the
+  macOS and Windows legs.
+- Fuzz targets: `FuzzParse` (invites), `FuzzReadFrame`, `FuzzUnmarshalMessages`,
+  `FuzzReadMessage` (IPC), `FuzzExtract` (tar.zst, seeded with traversal,
+  absolute, symlink, hardlink, device, duplicate and oversize entries; checks
+  that nothing lands outside the destination and only regular files and
+  directories within the limits come out).
+- gosec findings triaged: each false positive carries a `#nosec` reason; a
+  downloads directory GhostLink creates is now 0700, not 0755.
+- Releases: pushing a `v*` tag runs `.github/workflows/release.yml`, which
+  builds static binaries with goreleaser (Linux, macOS, Windows; amd64 and
+  arm64) and publishes them with SHA-256 checksums.
+- `contrib/windows/install-startup.ps1` (logon Scheduled Task).
+- [`docs/THREAT_MODEL.md`](THREAT_MODEL.md), linked from the README.
+
+Original plan:
 
 - CI on Linux, macOS and Windows: `go test -race`, `go vet`, staticcheck,
   gosec, coverage of at least 80%.

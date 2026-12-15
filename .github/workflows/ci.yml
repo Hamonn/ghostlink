@@ -1,0 +1,103 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# Pinned tool versions: a new release cannot turn main red on its own.
+env:
+  STATICCHECK: honnef.co/go/tools/cmd/staticcheck@v0.8.2
+  GOSEC: github.com/securego/gosec/v2/cmd/gosec@v2.30.0
+  GOVULNCHECK: golang.org/x/vuln/cmd/govulncheck@v1.11.0
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: vet
+        run: go vet ./...
+      - name: test (race)
+        run: go test -race -timeout 10m ./...
+      - name: test without cgo (how releases are built)
+        shell: bash
+        run: CGO_ENABLED=0 go test -timeout 10m ./...
+
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - name: go.mod is tidy
+        run: go mod tidy -diff
+      - name: install linters
+        run: go install "$STATICCHECK" "$GOSEC" "$GOVULNCHECK"
+      - name: staticcheck and gosec (linux, windows, darwin code)
+        run: |
+          for os in linux windows darwin; do
+            echo "== $os"
+            GOOS=$os staticcheck ./...
+            GOOS=$os gosec -quiet ./...
+          done
+      - name: govulncheck
+        run: govulncheck ./...
+      - name: coverage (at least 80%)
+        run: |
+          go test -timeout 10m -coverprofile=cover.out ./...
+          total=$(go tool cover -func=cover.out | awk '/^total:/ { sub("%", "", $3); print $3 }')
+          echo "total coverage: ${total}%"
+          awk -v t="$total" 'BEGIN { exit !(t >= 80) }'
+
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - { pkg: ./pkg/invite, name: FuzzParse }
+          - { pkg: ./internal/protocol, name: FuzzReadFrame }
+          - { pkg: ./internal/protocol, name: FuzzUnmarshalMessages }
+          - { pkg: ./internal/ipc, name: FuzzReadMessage }
+          - { pkg: ./internal/transfer, name: FuzzExtract }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: fuzz ${{ matrix.target.name }}
+        run: go test -run '^$' -fuzz '^${{ matrix.target.name }}$' -fuzztime 60s ${{ matrix.target.pkg }}
+      - name: keep the failing input
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-${{ matrix.target.name }}
+          path: '**/testdata/fuzz/${{ matrix.target.name }}/**'
