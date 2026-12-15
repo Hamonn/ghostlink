@@ -13,6 +13,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/mdp/qrterminal/v3"
 	"github.com/spf13/cobra"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/hamonn/ghostlink/internal/crypto"
 	"github.com/hamonn/ghostlink/internal/daemon"
 	"github.com/hamonn/ghostlink/internal/ipc"
+	"github.com/hamonn/ghostlink/internal/ui"
 )
 
 // pairWait bounds how long `pair` waits for the other side to confirm. It
@@ -41,7 +43,7 @@ func newRootCmd(a *app) *cobra.Command {
 		pairCmd(a), acceptCmd(a), rejectCmd(a), peersCmd(a), revokeCmd(a), eventsCmd(a),
 		msgCmd(a), historyCmd(a),
 		sendCmd(a), transfersCmd(a), acceptFileCmd(a), cancelTransferCmd(a),
-		clipboardCmd(a),
+		clipboardCmd(a), tuiCmd(a),
 	)
 	return root
 }
@@ -434,23 +436,8 @@ func peerLabel(peer, alias string) string {
 	return peer
 }
 
-// printable neutralises terminal control sequences in text that came from a
-// peer (or was typed by one): C0 controls other than newline and tab, DEL,
-// C1 controls and bidi overrides become U+FFFD, so a message cannot clear
-// the screen, spoof earlier lines, retitle the window or write the
-// clipboard through OSC 52.
-func printable(s string) string {
-	return strings.Map(func(r rune) rune {
-		switch {
-		case r == '\n' || r == '\t':
-			return r
-		case r < 0x20, r == 0x7f, r >= 0x80 && r <= 0x9f,
-			r >= 0x202a && r <= 0x202e, r >= 0x2066 && r <= 0x2069:
-			return '\uFFFD'
-		}
-		return r
-	}, s)
-}
+// printable makes peer-supplied text safe to print (see ui.Printable).
+func printable(s string) string { return ui.Printable(s) }
 
 func formatEvent(ev ipc.Event, now time.Time) string {
 	ts := now.Format(time.TimeOnly)
@@ -684,4 +671,31 @@ func formatClipboardEvent(c ipc.ClipboardInfo, who string) string {
 		return fmt.Sprintf("clipboard from %s (%s, %s)", who, kind, humanBytes(uint64(c.Size)))
 	}
 	return fmt.Sprintf("clipboard sent to %s (%s, %s)", who, kind, humanBytes(uint64(c.Size)))
+}
+
+func tuiCmd(a *app) *cobra.Command {
+	return &cobra.Command{
+		Use:   "tui",
+		Short: "Open the interactive terminal UI",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			ctx, cancel := context.WithCancel(cmd.Context())
+			defer cancel()
+			c, p, err := a.client(ctx)
+			if err != nil {
+				return err
+			}
+			defer c.Close()
+			events, err := ipc.Subscribe(ctx, p.Socket)
+			if err != nil {
+				return err
+			}
+			prog := tea.NewProgram(ui.New(ctx, ui.NewIPCAPI(c), events),
+				tea.WithAltScreen(), tea.WithContext(ctx), tea.WithInput(a.inReader()), tea.WithOutput(a.out))
+			if _, err := prog.Run(); err != nil && !errors.Is(err, tea.ErrProgramKilled) {
+				return err
+			}
+			return nil
+		},
+	}
 }

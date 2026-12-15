@@ -4,9 +4,9 @@ Serverless, end-to-end encrypted peer-to-peer messenger for your own devices,
 written in Go. No accounts, no relay servers: devices pair once by comparing a
 few words, then talk directly over QUIC.
 
-> **Status: early development.** Pairing, chat, file transfer and clipboard
-> sync work on a local network. A terminal UI and internet (NAT) traversal
-> are planned; see [the roadmap](docs/ROADMAP.md). The cryptography has not
+> **Status: early development.** Pairing, chat, file transfer, clipboard
+> sync and a terminal UI work on a local network. Internet (NAT) traversal
+> is planned; see [the roadmap](docs/ROADMAP.md). The cryptography has not
 > been independently audited. Do not rely on it for anything sensitive yet.
 
 ## What works today
@@ -107,6 +107,7 @@ To try two nodes on one machine, give each its own directory with
 | `transfers` | List pending, running and failed transfers |
 | `accept-file <id>` / `cancel <id>` | Accept, decline or cancel a transfer |
 | `clipboard [on\|off]` | Show or switch clipboard sync |
+| `tui` | Open the interactive terminal UI (peers, chat, transfers, invite) |
 | `events` | Stream live events |
 
 A peer can be named by its alias, its full node ID or a unique node-ID prefix.
@@ -145,6 +146,7 @@ files for systemd and launchd are in [`contrib/`](contrib/).
 | `internal/chat` | Chat delivery with offline queue and receipts |
 | `internal/transfer` | File and folder transfer with resume |
 | `internal/clipboard` | Clipboard backends and sync |
+| `internal/ui` | Terminal UI (Bubble Tea) |
 | `internal/ipc` | Local daemon/client protocol |
 | `internal/daemon` | The long-running node |
 | `internal/config` | Paths and configuration |

@@ -1,6 +1,6 @@
 # GhostLink roadmap
 
-Status as of 2026-12-15. Stages 1–6 are done and on `main`; Stage 7 is next.
+Status as of 2026-12-15. Stages 1–7 are done and on `main`; Stage 8 is next.
 
 ## Decisions
 
@@ -30,8 +30,8 @@ Rules for every stage:
 | 4 | Chat with offline queue and delivery receipts | Done (`c83ded7`) |
 | 5 | File and directory transfer with resume | Done |
 | 6 | Clipboard sync | Done |
-| 7 | Terminal UI | **Next** |
-| 8 | NAT traversal (internet) | Planned |
+| 7 | Terminal UI | Done |
+| 8 | NAT traversal (internet) | **Next** |
 | 9 | Release hardening | Planned |
 
 ---
@@ -173,14 +173,36 @@ Open items:
 - Two devices copying at the same moment can end up with different
   clipboards (each applies the other's item).
 
-## Stage 7: Terminal UI — next
+## Stage 7: Terminal UI — done
 
-- `ghostlink tui`: Bubble Tea + lipgloss client over IPC. Screens: peer list
-  with online state, chat, transfers with progress and accept/cancel, SAS
-  confirmation modal, invite with QR, clipboard toggle.
-- Pure `Update`/`View` models, tested with fake IPC clients (`teatest` where useful).
+Delivered:
+- **`internal/ui`:** Bubble Tea v1 + lipgloss client of the daemon through an
+  `API` interface (IPC in production, a fake in tests) and the event stream.
+  Tabs: Peers (online state; Enter opens a chat, or the pairing check for a
+  pending device), Chat (history with delivery state, line editor), Transfers
+  (progress; `a` accept, `c` cancel), Invite (text + QR). Status bar with
+  node, peers online and clipboard state; `C` toggles clipboard sync.
+- **Pairing safety:** a pairing dialog that pops up on its own ignores keys
+  until the user has paused typing for 1.5 s, so keystrokes meant for chat
+  cannot confirm a pairing whose words were never compared; further requests
+  are queued and shown next; confirmation carries the displayed SAS.
+- **Robustness:** selections follow the peer/transfer ID (lists are sorted
+  stably), so a refresh cannot redirect an accept/cancel; out-of-order
+  results are dropped; a failed send restores the draft; a lost daemon shows
+  a banner and disables actions.
+- **Untrusted text:** names, reasons and addresses pass through `ui.Inline`
+  (controls, bidi marks and line breaks removed); chat keeps its line breaks
+  but indents continuation lines so they cannot impersonate UI lines; pasted
+  control characters never enter the input. The CLI uses the same filter.
+- **CLI:** `ghostlink tui`.
 
-## Stage 8: NAT traversal (internet)
+Open items:
+- No chat scrolling beyond the latest page, no cursor movement in the line
+  editor.
+- Not yet tried in a range of real terminals (tests drive the model and run
+  the command non-interactively).
+
+## Stage 8: NAT traversal (internet) — next
 
 - UDP demux: run `pion/stun` on the transport's own socket via
   `quic.Transport.ReadNonQUICPacket`/`WriteTo`, so the discovered public

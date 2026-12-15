@@ -18,6 +18,7 @@ import (
 	"github.com/hamonn/ghostlink/internal/config"
 	"github.com/hamonn/ghostlink/internal/crypto"
 	"github.com/hamonn/ghostlink/internal/ipc"
+	"github.com/hamonn/ghostlink/internal/ui"
 )
 
 func TestMain(m *testing.M) {
@@ -572,5 +573,94 @@ func TestFormatClipboardEvent(t *testing.T) {
 	}
 	if got := formatClipboardEvent(ipc.ClipboardInfo{Direction: ipc.DirectionOut, MIME: "image/png", Size: 2048}, "bob"); got != "clipboard sent to bob (image, 2.0 KiB)" {
 		t.Errorf("outgoing = %q", got)
+	}
+}
+
+// The UI's daemon API, exercised against a real pair of daemons.
+func TestUIAPIAgainstDaemons(t *testing.T) {
+	a, b := newHome(t), newHome(t)
+	for _, env := range []mapEnv{a, b} {
+		mustCLI(t, env, pass+"\n"+pass+"\n", "init")
+		startDaemon(t, env)
+		mustCLI(t, env, pass+"\n", "unlock")
+	}
+	bAddr := listenRe.FindStringSubmatch(mustCLI(t, b, "", "status"))[1]
+	inv := lastField(mustCLI(t, b, "", "invite", "--qr=false"))
+	pairDone := make(chan result, 1)
+	go func() {
+		pairDone <- cli(context.Background(), a, "y\n", "pair", inv, "--addr", bAddr, "--alias", "bob")
+	}()
+	eventually(t, func() bool { return cli(context.Background(), b, "y\n", "accept", "--alias", "alice").code == 0 })
+	if r := <-pairDone; r.code != 0 {
+		t.Fatalf("pair failed: %s", r.err)
+	}
+	ctx := context.Background()
+	c, err := ipc.Dial(ctx, filepath.Join(a[config.EnvHome], "run", "ghostlink.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	api := ui.NewIPCAPI(c)
+
+	st, err := api.Status(ctx)
+	if err != nil || !st.Unlocked || st.Peers != 1 {
+		t.Fatalf("Status() = %+v, %v", st, err)
+	}
+	peers, err := api.Peers(ctx)
+	if err != nil || len(peers.Trusted) != 1 || peers.Trusted[0].Alias != "bob" {
+		t.Fatalf("Peers() = %+v, %v", peers, err)
+	}
+	if err := api.Send(ctx, "bob", "from the ui"); err != nil {
+		t.Fatalf("Send() error = %v", err)
+	}
+	if h, err := api.History(ctx, "bob"); err != nil || len(h) != 1 || h[0].Text != "from the ui" {
+		t.Fatalf("History() = %+v, %v", h, err)
+	}
+	if inv, err := api.Invite(ctx); err != nil || !strings.HasPrefix(inv, "ghostlink://") {
+		t.Fatalf("Invite() = %q, %v", inv, err)
+	}
+	if tr, err := api.Transfers(ctx); err != nil || len(tr) != 0 {
+		t.Fatalf("Transfers() = %+v, %v", tr, err)
+	}
+	if clip, err := api.SetClipboard(ctx, nil); err != nil || clip.Available {
+		t.Fatalf("SetClipboard(nil) = %+v, %v", clip, err)
+	}
+	if err := api.AcceptFile(ctx, "ffffffff"); err == nil {
+		t.Error("AcceptFile(unknown) succeeded")
+	}
+	if err := api.CancelTransfer(ctx, "ffffffff"); err == nil {
+		t.Error("CancelTransfer(unknown) succeeded")
+	}
+	if err := api.Confirm(ctx, "nobody", ipc.SASInfo{}); err == nil {
+		t.Error("Confirm(unknown) succeeded")
+	}
+	if err := api.Reject(ctx, "nobody"); err == nil {
+		t.Error("Reject(unknown) succeeded")
+	}
+}
+
+func TestTUIRendersAndQuits(t *testing.T) {
+	env := newHome(t)
+	mustCLI(t, env, pass+"\n"+pass+"\n", "init")
+	startDaemon(t, env)
+	mustCLI(t, env, pass+"\n", "unlock")
+	ctx, cancel := context.WithTimeout(context.Background(), waitTimeout)
+	defer cancel()
+
+	r := cli(ctx, env, "q", "tui")
+
+	if r.code != 0 {
+		t.Fatalf("tui: exit %d, stderr %q", r.code, r.err)
+	}
+	if !strings.Contains(r.out, "GhostLink") || !strings.Contains(r.out, "Peers") {
+		t.Fatalf("tui did not render its screen:\n%q", r.out)
+	}
+}
+
+func TestTUIWithoutDaemon(t *testing.T) {
+	r := cli(context.Background(), newHome(t), "q", "tui")
+
+	if r.code == 0 || !strings.Contains(r.err, "not running") {
+		t.Fatalf("tui without daemon: exit %d, stderr %q", r.code, r.err)
 	}
 }

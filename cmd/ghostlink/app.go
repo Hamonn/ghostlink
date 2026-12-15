@@ -184,3 +184,11 @@ func readPassphraseFile(path string) ([]byte, error) {
 	}
 	return bytes.TrimRight(data, "\r\n"), nil
 }
+
+// inReader is the UI's key source: the terminal when stdin is one.
+func (a *app) inReader() io.Reader {
+	if a.inFile != nil {
+		return a.inFile
+	}
+	return a.in
+}
