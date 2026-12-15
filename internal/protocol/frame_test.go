@@ -55,7 +55,7 @@ func TestParseHeaderRejectsInvalidHeaders(t *testing.T) {
 		{"short buffer", []byte{0x01, 0x02, 0x00}, ErrShortHeader},
 		{"bad version", []byte{0x02, 0x02, 0, 0, 0, 0, 0, 0}, ErrBadVersion},
 		{"zero type", []byte{0x01, 0x00, 0, 0, 0, 0, 0, 0}, ErrUnknownType},
-		{"type above range", []byte{0x01, 0x0B, 0, 0, 0, 0, 0, 0}, ErrUnknownType},
+		{"type above range", []byte{0x01, 0x0C, 0, 0, 0, 0, 0, 0}, ErrUnknownType},
 		{"unknown flag bit", []byte{0x01, 0x02, 0x00, 0x04, 0, 0, 0, 0}, ErrUnknownFlags},
 		{"one byte over limit", []byte{0x01, 0x02, 0, 0, 0x00, 0x40, 0x00, 0x01}, ErrFrameTooLarge},
 		{"max uint32 length", []byte{0x01, 0x02, 0, 0, 0xff, 0xff, 0xff, 0xff}, ErrFrameTooLarge},
@@ -86,6 +86,7 @@ func TestMsgTypeString(t *testing.T) {
 		{MsgFileComplete, "FileComplete"},
 		{MsgHello, "Hello"},
 		{MsgPairConfirm, "PairConfirm"},
+		{MsgFileCancel, "FileCancel"},
 		{MsgType(0x42), "MsgType(0x42)"},
 	}
 	for _, tt := range tests {

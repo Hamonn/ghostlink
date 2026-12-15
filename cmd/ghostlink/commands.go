@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -39,6 +40,7 @@ func newRootCmd(a *app) *cobra.Command {
 		initCmd(a), daemonCmd(a), unlockCmd(a), statusCmd(a), inviteCmd(a),
 		pairCmd(a), acceptCmd(a), rejectCmd(a), peersCmd(a), revokeCmd(a), eventsCmd(a),
 		msgCmd(a), historyCmd(a),
+		sendCmd(a), transfersCmd(a), acceptFileCmd(a), cancelTransferCmd(a),
 	)
 	return root
 }
@@ -457,6 +459,8 @@ func formatEvent(ev ipc.Event, now time.Time) string {
 		return fmt.Sprintf("%s %s: %s", ts, who, printable(ev.Chat.Text))
 	case ev.Kind == ipc.EventChatStatus && ev.Chat != nil:
 		return fmt.Sprintf("%s message %s to %s: %s", ts, shortID(ev.Chat.ID), who, ev.Chat.Status)
+	case ev.Transfer != nil:
+		return ts + " " + formatTransferEvent(ev.Kind, *ev.Transfer, who)
 	}
 	line := fmt.Sprintf("%s %s %s", ts, ev.Kind, ev.Peer)
 	if ev.Alias != "" {
@@ -521,4 +525,115 @@ func formatHistory(m ipc.ChatEntry) string {
 		return fmt.Sprintf("%s  me:   %s%s", ts, printable(m.Text), suffix)
 	}
 	return fmt.Sprintf("%s  them: %s", ts, printable(m.Text))
+}
+
+func sendCmd(a *app) *cobra.Command {
+	return callCmd(a, "send <peer> <path>", "Send a file or directory (resumes if interrupted)", cobra.ExactArgs(2),
+		func(ctx context.Context, c *ipc.Client, args []string) error {
+			path, err := filepath.Abs(args[1])
+			if err != nil {
+				return err
+			}
+			var res ipc.TransferInfo
+			if err := c.Call(ctx, ipc.MethodSendFile, ipc.SendFileParams{Peer: args[0], Path: path}, &res); err != nil {
+				return err
+			}
+			fmt.Fprintf(a.out, "Queued %s (%s) as transfer %s; it starts when the peer is reachable and accepts.\n",
+				displayName(res), humanBytes(res.Size), shortID(res.ID))
+			return nil
+		})
+}
+
+func transfersCmd(a *app) *cobra.Command {
+	return callCmd(a, "transfers", "List pending, running and failed transfers", cobra.NoArgs,
+		func(ctx context.Context, c *ipc.Client, _ []string) error {
+			var res ipc.TransfersResult
+			if err := c.Call(ctx, ipc.MethodTransfers, nil, &res); err != nil {
+				return err
+			}
+			if len(res.Transfers) == 0 {
+				fmt.Fprintln(a.out, "No transfers.")
+				return nil
+			}
+			w := tabwriter.NewWriter(a.out, 0, 0, 2, ' ', 0)
+			fmt.Fprintln(w, "ID\tDIR\tSTATE\tPROGRESS\tNAME\tPEER")
+			for _, t := range res.Transfers {
+				state := t.State
+				if t.Reason != "" {
+					state += " (" + printable(t.Reason) + ")"
+				}
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", shortID(t.ID), t.Direction, state,
+					progress(t), displayName(t), shortID(t.Peer))
+			}
+			return w.Flush()
+		})
+}
+
+func acceptFileCmd(a *app) *cobra.Command {
+	return callCmd(a, "accept-file <id>", "Accept an incoming file offer", cobra.ExactArgs(1),
+		func(ctx context.Context, c *ipc.Client, args []string) error {
+			if err := c.Call(ctx, ipc.MethodAcceptFile, ipc.TransferRef{ID: args[0]}, nil); err != nil {
+				return err
+			}
+			fmt.Fprintln(a.out, "Accepted; watch progress with `ghostlink events` or `ghostlink transfers`.")
+			return nil
+		})
+}
+
+func cancelTransferCmd(a *app) *cobra.Command {
+	return callCmd(a, "cancel <id>", "Decline, cancel or dismiss a transfer", cobra.ExactArgs(1),
+		func(ctx context.Context, c *ipc.Client, args []string) error {
+			if err := c.Call(ctx, ipc.MethodCancelTransfer, ipc.TransferRef{ID: args[0]}, nil); err != nil {
+				return err
+			}
+			fmt.Fprintln(a.out, "Cancelled.")
+			return nil
+		})
+}
+
+func formatTransferEvent(kind ipc.EventKind, t ipc.TransferInfo, who string) string {
+	name := displayName(t)
+	switch kind {
+	case ipc.EventTransferOffer:
+		return fmt.Sprintf("%s offers %s (%s): `ghostlink accept-file %s` or `ghostlink cancel %s`",
+			who, name, humanBytes(t.Size), shortID(t.ID), shortID(t.ID))
+	case ipc.EventTransferProgress:
+		return fmt.Sprintf("transfer %s %s: %s", shortID(t.ID), name, progress(t))
+	case ipc.EventTransferDone:
+		if t.Direction == ipc.DirectionIn {
+			return fmt.Sprintf("received %s from %s: %s", name, who, printable(t.Path))
+		}
+		return fmt.Sprintf("sent %s to %s", name, who)
+	case ipc.EventTransferFailed:
+		return fmt.Sprintf("transfer %s %s failed: %s", shortID(t.ID), name, printable(t.Reason))
+	}
+	return fmt.Sprintf("transfer %s %s cancelled: %s", shortID(t.ID), name, printable(t.Reason))
+}
+
+func displayName(t ipc.TransferInfo) string {
+	name := printable(t.Name)
+	if t.IsDir {
+		name += "/"
+	}
+	return name
+}
+
+func progress(t ipc.TransferInfo) string {
+	if t.Size == 0 {
+		return "-"
+	}
+	return fmt.Sprintf("%d%% of %s", t.Offset*100/t.Size, humanBytes(t.Size))
+}
+
+func humanBytes(n uint64) string {
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	div, exp := uint64(unit), 0
+	for m := n / unit; m >= unit; m /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
 }

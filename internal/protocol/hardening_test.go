@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 )
 
@@ -19,6 +20,8 @@ func TestUnmarshalRejectsWrongLengthOrMissingIdentifiers(t *testing.T) {
 		{"missing ChatAck ID", []byte{0xa0}, &ChatAck{}},
 		{"missing FileChunk TransferID", []byte{0xa1, 0x02, 0x01}, &FileChunk{}},
 		{"missing FileComplete hash", mustMarshal(t, map[int][]byte{1: bytes.Repeat([]byte{1}, 16)}), &FileComplete{}},
+		{"missing FileCancel ID", mustMarshal(t, map[int]string{2: "x"}), &FileCancel{}},
+		{"overlong FileCancel reason", mustMarshal(t, map[int]any{1: bytes.Repeat([]byte{1}, 16), 2: strings.Repeat("x", MaxCancelReason+1)}), &FileCancel{}},
 		{"empty FileOffer name", mustMarshal(t, &FileOffer{TransferID: ID{1}, Hash: Hash{1}}), &FileOffer{}},
 	}
 	for _, tt := range tests {

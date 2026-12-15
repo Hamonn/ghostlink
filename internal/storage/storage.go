@@ -130,7 +130,28 @@ type Transfer struct {
 	Hash      protocol.Hash `cbor:"7,keyasint"`
 	TempPath  string        `cbor:"8,keyasint"`
 	UpdatedAt time.Time     `cbor:"9,keyasint"`
+	IsDir     bool          `cbor:"10,keyasint,omitempty"`
+	State     TransferState `cbor:"11,keyasint,omitempty"`
+	Reason    string        `cbor:"12,keyasint,omitempty"` // why it failed or was cancelled
 }
+
+// TransferState is where a stored transfer stands. Zero (TransferActive)
+// keeps records written before the field existed valid.
+type TransferState uint8
+
+const (
+	// TransferActive: outgoing and still to be (re)offered, or incoming
+	// accepted with a partial file at TempPath.
+	TransferActive TransferState = iota
+	// TransferCancelled: a tombstone. Outgoing: the receiver must still be
+	// told. Incoming: re-offers of this ID are declined.
+	TransferCancelled
+	// TransferFailed: ended unsuccessfully (Reason says why); not retried.
+	TransferFailed
+	// TransferCompleted: incoming, received and saved. A receipt so a
+	// re-offer after a lost reply is acknowledged instead of saved twice.
+	TransferCompleted
+)
 
 func (tr Transfer) validate() error {
 	switch {
@@ -140,6 +161,8 @@ func (tr Transfer) validate() error {
 		return fmt.Errorf("%w: transfer has no peer", ErrInvalid)
 	case tr.Offset > tr.Size:
 		return fmt.Errorf("%w: offset %d beyond size %d", ErrInvalid, tr.Offset, tr.Size)
+	case tr.State > TransferCompleted:
+		return fmt.Errorf("%w: transfer state %d", ErrInvalid, tr.State)
 	}
 	return nil
 }

@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -462,5 +463,105 @@ func TestSendRejectsBlankText(t *testing.T) {
 
 	if !errors.Is(err, ipc.ErrBadRequest) {
 		t.Fatalf("send blank error = %v, want ErrBadRequest", err)
+	}
+}
+
+func waitTransfer(t *testing.T, events <-chan ipc.Event, kind ipc.EventKind) ipc.TransferInfo {
+	t.Helper()
+	timeout := time.After(waitTimeout)
+	for {
+		select {
+		case ev, ok := <-events:
+			if !ok {
+				t.Fatalf("event stream closed while waiting for %v", kind)
+			}
+			if ev.Kind == kind && ev.Transfer != nil {
+				return *ev.Transfer
+			}
+		case <-timeout:
+			t.Fatalf("timed out waiting for %v", kind)
+		}
+	}
+}
+
+func TestFileTransferBetweenDaemons(t *testing.T) {
+	a, b := start(t, newHome(t, true)), start(t, newHome(t, true))
+	aStatus, bStatus := a.unlock(t), b.unlock(t)
+	pair(t, a, b, aStatus, bStatus)
+	aEvents, bEvents := a.events(t), b.events(t)
+	src := filepath.Join(t.TempDir(), "report.pdf")
+	content := strings.Repeat("ghostlink ", 200_000)
+	if err := os.WriteFile(src, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var queued ipc.TransferInfo
+	a.call(t, ipc.MethodSendFile, ipc.SendFileParams{Peer: "bob", Path: src}, &queued)
+
+	offer := waitTransfer(t, bEvents, ipc.EventTransferOffer)
+	if offer.Name != "report.pdf" || offer.Size != uint64(len(content)) || offer.ID != queued.ID {
+		t.Fatalf("offer = %+v, queued %+v", offer, queued)
+	}
+	var list ipc.TransfersResult
+	b.call(t, ipc.MethodTransfers, nil, &list)
+	if len(list.Transfers) != 1 || list.Transfers[0].State != "pending" {
+		t.Fatalf("b's transfers = %+v", list.Transfers)
+	}
+	b.call(t, ipc.MethodAcceptFile, ipc.TransferRef{ID: offer.ID[:8]}, nil)
+
+	done := waitTransfer(t, bEvents, ipc.EventTransferDone)
+	if got, err := os.ReadFile(done.Path); err != nil || string(got) != content {
+		t.Fatalf("received %d bytes at %q, %v", len(got), done.Path, err)
+	}
+	if filepath.Dir(done.Path) != b.paths.Downloads {
+		t.Errorf("saved to %q, want inside %q", done.Path, b.paths.Downloads)
+	}
+	waitTransfer(t, aEvents, ipc.EventTransferDone)
+}
+
+func TestDeclinedTransferIsReportedToSender(t *testing.T) {
+	a, b := start(t, newHome(t, true)), start(t, newHome(t, true))
+	aStatus, bStatus := a.unlock(t), b.unlock(t)
+	pair(t, a, b, aStatus, bStatus)
+	aEvents, bEvents := a.events(t), b.events(t)
+	src := filepath.Join(t.TempDir(), "unwanted.bin")
+	if err := os.WriteFile(src, []byte("no thanks"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	a.call(t, ipc.MethodSendFile, ipc.SendFileParams{Peer: "bob", Path: src}, nil)
+	offer := waitTransfer(t, bEvents, ipc.EventTransferOffer)
+	b.call(t, ipc.MethodCancelTransfer, ipc.TransferRef{ID: offer.ID}, nil)
+
+	got := waitTransfer(t, aEvents, ipc.EventTransferCancelled)
+	if got.ID != offer.ID || got.Reason == "" {
+		t.Fatalf("sender saw %+v", got)
+	}
+}
+
+func TestTransferMethodsRejectBadInput(t *testing.T) {
+	a, b := start(t, newHome(t, true)), start(t, newHome(t, true))
+	aStatus, bStatus := a.unlock(t), b.unlock(t)
+	pair(t, a, b, aStatus, bStatus)
+	ctx := context.Background()
+
+	tests := []struct {
+		name   string
+		method string
+		params any
+		want   error
+	}{
+		{"relative path", ipc.MethodSendFile, ipc.SendFileParams{Peer: "bob", Path: "relative.txt"}, ipc.ErrBadRequest},
+		{"missing file", ipc.MethodSendFile, ipc.SendFileParams{Peer: "bob", Path: filepath.Join(t.TempDir(), "nope")}, ipc.ErrBadRequest},
+		{"unknown peer", ipc.MethodSendFile, ipc.SendFileParams{Peer: "nobody", Path: "/etc/hostname"}, ipc.ErrNotFound},
+		{"short id", ipc.MethodAcceptFile, ipc.TransferRef{ID: "ab"}, ipc.ErrBadRequest},
+		{"unknown id", ipc.MethodCancelTransfer, ipc.TransferRef{ID: "deadbeef"}, ipc.ErrNoTransfer},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := a.c.Call(ctx, tt.method, tt.params, nil); !errors.Is(err, tt.want) {
+				t.Fatalf("%s error = %v, want %v", tt.method, err, tt.want)
+			}
+		})
 	}
 }

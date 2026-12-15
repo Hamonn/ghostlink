@@ -119,6 +119,8 @@ type Config struct {
 	EphemeralChat bool   `yaml:"ephemeral_chat"`
 	MDNS          bool   `yaml:"mdns"`
 	LogLevel      string `yaml:"log_level"`
+	// AutoAcceptFiles accepts files from every paired device without asking.
+	AutoAcceptFiles bool `yaml:"auto_accept_files"`
 }
 
 // Default returns the configuration used when no file exists.

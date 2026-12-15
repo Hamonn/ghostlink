@@ -276,6 +276,9 @@ func TestTransferStoreContract(t *testing.T) {
 				Hash:      protocol.Hash{0xCC},
 				TempPath:  "/tmp/ghostlink/video.mkv.part",
 				UpdatedAt: t0,
+				IsDir:     true,
+				State:     TransferFailed,
+				Reason:    "hash mismatch",
 			}
 
 			if err := s.Transfers.Put(want); err != nil {
@@ -285,7 +288,8 @@ func TestTransferStoreContract(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Get() error = %v", err)
 			}
-			if got.Name != want.Name || got.Offset != want.Offset || got.Hash != want.Hash || !got.UpdatedAt.Equal(want.UpdatedAt) {
+			if got.Name != want.Name || got.Offset != want.Offset || got.Hash != want.Hash || !got.UpdatedAt.Equal(want.UpdatedAt) ||
+				got.IsDir != want.IsDir || got.State != want.State || got.Reason != want.Reason {
 				t.Fatalf("Get() = %+v, want %+v", got, want)
 			}
 			all, err := s.Transfers.List()
@@ -300,6 +304,11 @@ func TestTransferStoreContract(t *testing.T) {
 			}
 			if err := s.Transfers.Put(Transfer{}); !errors.Is(err, ErrInvalid) {
 				t.Fatalf("Put(zero) error = %v, want ErrInvalid", err)
+			}
+			bad := want
+			bad.State = TransferState(99)
+			if err := s.Transfers.Put(bad); !errors.Is(err, ErrInvalid) {
+				t.Fatalf("Put(bad state) error = %v, want ErrInvalid", err)
 			}
 		})
 	}

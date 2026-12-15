@@ -180,6 +180,27 @@ type FileComplete struct {
 	Hash       Hash `cbor:"2,keyasint"`
 }
 
+// MaxCancelReason bounds FileCancel.Reason (bytes).
+const MaxCancelReason = 256
+
+// FileCancel declines an offer or aborts a running transfer
+// (MsgFileCancel). Either side may send it.
+type FileCancel struct {
+	TransferID ID     `cbor:"1,keyasint"`
+	Reason     string `cbor:"2,keyasint,omitempty"`
+}
+
+// Validate requires the transfer ID and bounds the reason.
+func (m *FileCancel) Validate() error {
+	if m.TransferID == (ID{}) {
+		return errMissingID
+	}
+	if len(m.Reason) > MaxCancelReason {
+		return fmt.Errorf("cancel reason exceeds %d bytes", MaxCancelReason)
+	}
+	return nil
+}
+
 // Hello is the first control-stream message after the Noise handshake
 // (MsgHello). Trusted reports whether the sender already has the receiver in
 // its trusted peers; it is a statement about the sender's policy only.

@@ -4,8 +4,8 @@ Serverless, end-to-end encrypted peer-to-peer messenger for your own devices,
 written in Go. No accounts, no relay servers: devices pair once by comparing a
 few words, then talk directly over QUIC.
 
-> **Status: early development.** Pairing and chat work on a local network.
-> File transfer, clipboard sync, a terminal UI and internet (NAT) traversal
+> **Status: early development.** Pairing, chat and file transfer work on a
+> local network. Clipboard sync, a terminal UI and internet (NAT) traversal
 > are planned; see [the roadmap](docs/ROADMAP.md). The cryptography has not
 > been independently audited. Do not rely on it for anything sensitive yet.
 
@@ -19,6 +19,11 @@ few words, then talk directly over QUIC.
 - **Chat**: messages are saved immediately and delivered when the other
   device is reachable, including after it was offline or restarted, with
   pending → sent → delivered status.
+- **File and folder transfer**: offers wait for the receiver to accept
+  (or are accepted automatically if configured), interrupted transfers
+  resume, every file is checked against a hash before it is saved, nothing is
+  ever overwritten, and received data cannot land outside the downloads
+  folder.
 - **LAN discovery**: paired devices find each other again via mDNS and
   reconnect on their own.
 - **Background daemon**: `ghostlink daemon` keeps connections open; the CLI
@@ -95,6 +100,9 @@ To try two nodes on one machine, give each its own directory with
 | `revoke <peer>` | Stop trusting a device |
 | `msg <peer> <text>` | Send a chat message |
 | `history <peer> [-n N]` | Show recent messages |
+| `send <peer> <path>` | Send a file or folder |
+| `transfers` | List pending, running and failed transfers |
+| `accept-file <id>` / `cancel <id>` | Accept, decline or cancel a transfer |
 | `events` | Stream live events |
 
 A peer can be named by its alias, its full node ID or a unique node-ID prefix.
@@ -110,6 +118,7 @@ equivalents elsewhere, or all under `$GHOSTLINK_HOME`. The optional
 listen_addr: "0.0.0.0:0"     # UDP address for QUIC
 downloads_dir: /home/you/Downloads/GhostLink
 ephemeral_chat: false        # keep chat history in memory only
+auto_accept_files: false     # accept files from paired devices without asking
 mdns: true                   # LAN discovery
 log_level: info              # debug, info, warn, error
 ```
@@ -129,6 +138,7 @@ files for systemd and launchd are in [`contrib/`](contrib/).
 | `internal/discovery` | mDNS announce and browse |
 | `internal/storage` | bbolt storage for peers, chat and transfer state |
 | `internal/chat` | Chat delivery with offline queue and receipts |
+| `internal/transfer` | File and folder transfer with resume |
 | `internal/ipc` | Local daemon/client protocol |
 | `internal/daemon` | The long-running node |
 | `internal/config` | Paths and configuration |

@@ -13,17 +13,22 @@ import (
 
 // Method names understood by the daemon.
 const (
-	MethodStatus    = "status"
-	MethodUnlock    = "unlock"
-	MethodInvite    = "invite"
-	MethodPair      = "pair"
-	MethodConfirm   = "confirm"
-	MethodReject    = "reject"
-	MethodPeers     = "peers"
-	MethodRevoke    = "revoke"
-	MethodSend      = "send"
-	MethodHistory   = "history"
-	MethodSubscribe = "subscribe" // handled by Server itself
+	MethodStatus  = "status"
+	MethodUnlock  = "unlock"
+	MethodInvite  = "invite"
+	MethodPair    = "pair"
+	MethodConfirm = "confirm"
+	MethodReject  = "reject"
+	MethodPeers   = "peers"
+	MethodRevoke  = "revoke"
+	MethodSend    = "send"
+	MethodHistory = "history"
+
+	MethodSendFile       = "send_file"
+	MethodTransfers      = "transfers"
+	MethodAcceptFile     = "accept_file"
+	MethodCancelTransfer = "cancel_transfer"
+	MethodSubscribe      = "subscribe" // handled by Server itself
 )
 
 // Error is a failure reported by the daemon. Errors compare equal (errors.Is)
@@ -62,7 +67,9 @@ var (
 	ErrUnexpectedPeer  = &Error{Code: "unexpected_peer", Message: "a different node answered at the invite's address"}
 	ErrSASChanged      = &Error{Code: "sas_changed", Message: "the pairing session changed since its words were shown; compare again"}
 	ErrDatabaseLocked  = &Error{Code: "database_locked", Message: "the database is in use by another GhostLink process"}
-	ErrInternal        = &Error{Code: "internal", Message: "internal daemon error (see daemon log)"}
+	// ErrNoTransfer shares ErrNotFound's code, so errors.Is matches either.
+	ErrNoTransfer = &Error{Code: "not_found", Message: "no such transfer"}
+	ErrInternal   = &Error{Code: "internal", Message: "internal daemon error (see daemon log)"}
 )
 
 // Local (client-side) failures.
@@ -89,16 +96,24 @@ const (
 	EventUnlocked          EventKind = "unlocked"
 	EventChatMessage       EventKind = "chat_message" // incoming message (Chat set)
 	EventChatStatus        EventKind = "chat_status"  // outgoing message status change (Chat set, no text)
+
+	// File transfers (Transfer set).
+	EventTransferOffer     EventKind = "transfer_offer"    // incoming offer awaits accept_file / cancel_transfer
+	EventTransferProgress  EventKind = "transfer_progress" // started (Offset = resume point) or progressed
+	EventTransferDone      EventKind = "transfer_done"     // incoming: Path is where it was saved
+	EventTransferFailed    EventKind = "transfer_failed"   // Reason says why
+	EventTransferCancelled EventKind = "transfer_cancelled"
 )
 
 // Event is pushed to subscribers.
 type Event struct {
-	Kind   EventKind  `cbor:"1,keyasint"`
-	Peer   string     `cbor:"2,keyasint,omitempty"`
-	Alias  string     `cbor:"3,keyasint,omitempty"`
-	Remote string     `cbor:"4,keyasint,omitempty"`
-	SAS    *SASInfo   `cbor:"5,keyasint,omitempty"`
-	Chat   *ChatEntry `cbor:"6,keyasint,omitempty"`
+	Kind     EventKind     `cbor:"1,keyasint"`
+	Peer     string        `cbor:"2,keyasint,omitempty"`
+	Alias    string        `cbor:"3,keyasint,omitempty"`
+	Remote   string        `cbor:"4,keyasint,omitempty"`
+	SAS      *SASInfo      `cbor:"5,keyasint,omitempty"`
+	Chat     *ChatEntry    `cbor:"6,keyasint,omitempty"`
+	Transfer *TransferInfo `cbor:"7,keyasint,omitempty"`
 }
 
 // StatusResult answers MethodStatus.
@@ -211,4 +226,34 @@ type HistoryParams struct {
 // HistoryResult lists messages oldest first.
 type HistoryResult struct {
 	Messages []ChatEntry `cbor:"1,keyasint,omitempty"`
+}
+
+// TransferInfo describes a file or directory transfer.
+type TransferInfo struct {
+	ID        string `cbor:"1,keyasint"` // hex
+	Peer      string `cbor:"2,keyasint"`
+	Direction string `cbor:"3,keyasint"` // DirectionIn / DirectionOut
+	Name      string `cbor:"4,keyasint"`
+	Size      uint64 `cbor:"5,keyasint"`
+	Offset    uint64 `cbor:"6,keyasint"`
+	IsDir     bool   `cbor:"7,keyasint,omitempty"`
+	State     string `cbor:"8,keyasint"` // pending, queued, paused, active, cancelled, failed
+	Reason    string `cbor:"9,keyasint,omitempty"`
+	Path      string `cbor:"10,keyasint,omitempty"`
+}
+
+// SendFileParams queues Path (absolute; a file or a directory) for Peer.
+type SendFileParams struct {
+	Peer string `cbor:"1,keyasint"`
+	Path string `cbor:"2,keyasint"`
+}
+
+// TransferRef names a transfer by its hex ID or a unique prefix of it.
+type TransferRef struct {
+	ID string `cbor:"1,keyasint"`
+}
+
+// TransfersResult answers MethodTransfers.
+type TransfersResult struct {
+	Transfers []TransferInfo `cbor:"1,keyasint,omitempty"`
 }

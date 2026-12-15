@@ -1,6 +1,6 @@
 # GhostLink roadmap
 
-Status as of 2026-12-14. Stages 1–4 are done and on `main`; Stage 5 is next.
+Status as of 2026-12-15. Stages 1–5 are done and on `main`; Stage 6 is next.
 
 ## Decisions
 
@@ -28,8 +28,8 @@ Rules for every stage:
 | 2 | Storage, QUIC transport, mDNS discovery | Done (`a37b928`) |
 | 3 | Config, daemon, local IPC, CLI, pairing | Done (`deb8d4b`, review fixes `91d3dfb`) |
 | 4 | Chat with offline queue and delivery receipts | Done (`c83ded7`) |
-| 5 | File and directory transfer with resume | **Next** |
-| 6 | Clipboard sync | Planned |
+| 5 | File and directory transfer with resume | Done |
+| 6 | Clipboard sync | **Next** |
 | 7 | Terminal UI | Planned |
 | 8 | NAT traversal (internet) | Planned |
 | 9 | Release hardening | Planned |
@@ -99,33 +99,42 @@ Open low-priority review items:
 
 ---
 
-## Stage 5: File and directory transfer — next
+## Stage 5: File and directory transfer — done
 
-- **`internal/transfer`** on `StreamFile`. Message flow: `FileOffer`, the user
-  accepts (or `auto_accept_files` applies for that peer), `FileAccept{Offset}`,
-  `FileChunk` repeated (1 MiB chunks, `FlagEOF` on the last),
-  `FileComplete{Hash}`.
-- Hashing: streaming BLAKE2b-256 on both sides; the receiver verifies before
-  the atomic rename from `.part` to the final name.
-- **Resume:** progress saved to `storage.TransferStore` every N chunks. On
-  reconnect the receiver answers a re-sent offer with `FileAccept{Offset: saved}`;
-  the final hash check covers the whole file.
-- **Safety** (security invariant 3, path traversal): incoming names reduced to
-  `filepath.Base`, `.`/`..`/empty rejected; all writes through `os.Root` opened
-  at `downloads_dir`; ` (n)` suffix on name collisions.
-- **Directories:** the sender packs a temp `tar.zst` and sends it as a normal
-  file (size, hash and resume all work). The receiver extracts through
-  `os.Root` and rejects absolute paths, `..`, symlinks/hardlinks and devices,
-  and caps total extracted bytes and entry count (decompression-bomb guard).
-- **Daemon:** route `StreamFile` in `acceptStreams` (`internal/daemon/node.go`);
-  add config field `auto_accept_files` (per peer).
+Delivered:
+- **Protocol** (one stream per transfer): `FileOffer` → `FileAccept{Offset}` or
+  `FileCancel` → `FileChunk`… (512 KiB, strictly sequential) → `FileComplete` →
+  the receiver answers `FileComplete` (verified and saved) or `FileCancel`.
+  New message `MsgFileCancel` (0x0B), usable by either side.
+- **`internal/transfer`:** outgoing transfers are stored and re-offered on every
+  authenticated session; the receiver resumes from the offset it fsynced
+  before saving. Data is re-hashed (BLAKE2b-256) and only then moved to a
+  freshly reserved name (` (n)` suffix, never overwriting). Directories are
+  packed to `tar.zst` in a staging dir and extracted through `os.Root`.
+- **Safety:** peer names reduced to a base name and checked (control/bidi
+  characters, length, Windows rules on Windows); every write through
+  `os.Root`; archives refuse links, devices, `..`, absolute paths, paths
+  deeper than 64 levels or longer than 4096 bytes, and count implicit
+  directories as entries (max 100k); extraction capped at 200× the archive
+  (min 1 GiB) and by free space. Offers that do not fit the free space are
+  declined; at most 16 pending offers and 8 running transfers per peer;
+  silent streams dropped after 30 s.
+- **Outcome records:** completed transfers leave a receipt, so a re-offer after
+  a lost reply is acknowledged instead of saved twice; declines and failures
+  are remembered; records are pruned after 30 days or beyond 200 per peer.
+- **Daemon/IPC:** `send_file`, `transfers`, `accept_file`, `cancel_transfer`;
+  `transfer_*` events; config `auto_accept_files` (global, not per peer).
 - **CLI:** `send <peer> <path>`, `transfers`, `accept-file <id>`, `cancel <id>`;
-  progress as IPC events.
-- **Tests:** file and directory transfer between two daemons; kill the
-  connection partway and check resume and hash; path-traversal and tar-bomb
-  fixtures must be rejected.
+  transfers show in `events`.
 
-## Stage 6: Clipboard sync
+Open low-priority review items:
+- A crash mid-extraction can leave a half-extracted directory (cleaned only on
+  the next attempt); extracting into a temp dir and renaming would be atomic.
+- Between an offer's acceptance and the transfer starting, a duplicate offer
+  can be shown to the user a second time.
+- Windows name rules are unit-tested but not yet exercised on Windows (Stage 9 CI).
+
+## Stage 6: Clipboard sync — next
 
 - `internal/clipboard`: `Clipboard { Read(ctx) (Item, error); Write(ctx, Item) error; Watch(ctx) <-chan Item }`.
   Backends: `wl-paste --watch`/`wl-copy` for Wayland (via an exec interface),
@@ -155,8 +164,8 @@ Open low-priority review items:
   fills `Invite.PublicAddr` and the node's endpoint set.
 - Hole punching: both sides probe each other's public endpoint and dial; the
   existing duplicate-session resolution handles simultaneous dials.
-- PEX: new control-stream messages `MsgEndpoints` (0x0B) and
-  `MsgPunchRequest` (0x0C). Share only your own endpoints, and those of peer Y
+- PEX: new control-stream messages `MsgEndpoints` (0x0C) and
+  `MsgPunchRequest` (0x0D). Share only your own endpoints, and those of peer Y
   only when the requester names Y and both ends already trust Y. No relay.
 - Tests: in-process NAT simulator (address-rewriting packet conn).
 

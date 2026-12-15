@@ -43,6 +43,20 @@ func (n *node) call(ctx context.Context, method string, params ipc.Params, local
 			return nil, err
 		}
 		return n.history(p)
+	case ipc.MethodSendFile:
+		var p ipc.SendFileParams
+		if err := params.Decode(&p); err != nil {
+			return nil, err
+		}
+		return n.sendFile(p)
+	case ipc.MethodTransfers:
+		return n.transfers()
+	case ipc.MethodAcceptFile, ipc.MethodCancelTransfer:
+		var p ipc.TransferRef
+		if err := params.Decode(&p); err != nil {
+			return nil, err
+		}
+		return nil, n.decideTransfer(method, p.ID)
 	}
 	var ref ipc.PeerRef
 	if err := params.Decode(&ref); err != nil {

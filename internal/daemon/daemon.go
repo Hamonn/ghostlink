@@ -88,6 +88,7 @@ var unlockedMethods = map[string]bool{
 	ipc.MethodInvite: true, ipc.MethodPair: true, ipc.MethodConfirm: true,
 	ipc.MethodReject: true, ipc.MethodPeers: true, ipc.MethodRevoke: true,
 	ipc.MethodSend: true, ipc.MethodHistory: true,
+	ipc.MethodSendFile: true, ipc.MethodTransfers: true, ipc.MethodAcceptFile: true, ipc.MethodCancelTransfer: true,
 }
 
 // Call implements ipc.Handler.

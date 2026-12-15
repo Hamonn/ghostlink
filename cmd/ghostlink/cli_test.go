@@ -465,3 +465,84 @@ func TestPrintableNeutralisesTerminalControls(t *testing.T) {
 		t.Errorf("formatEvent leaked control characters: %q", got)
 	}
 }
+
+func TestFileTransferThroughTheCLI(t *testing.T) {
+	a, b := newHome(t), newHome(t)
+	for _, env := range []mapEnv{a, b} {
+		mustCLI(t, env, pass+"\n"+pass+"\n", "init")
+		startDaemon(t, env)
+		mustCLI(t, env, pass+"\n", "unlock")
+	}
+	bAddr := listenRe.FindStringSubmatch(mustCLI(t, b, "", "status"))[1]
+	inv := lastField(mustCLI(t, b, "", "invite", "--qr=false"))
+	pairDone := make(chan result, 1)
+	go func() {
+		pairDone <- cli(context.Background(), a, "y\n", "pair", inv, "--addr", bAddr, "--alias", "bob")
+	}()
+	eventually(t, func() bool { return cli(context.Background(), b, "y\n", "accept", "--alias", "alice").code == 0 })
+	if r := <-pairDone; r.code != 0 {
+		t.Fatalf("pair failed: %s", r.err)
+	}
+	src := filepath.Join(t.TempDir(), "notes.txt")
+	if err := os.WriteFile(src, []byte("file over ghostlink"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	out := mustCLI(t, a, "", "send", "bob", src)
+	if !strings.Contains(out, "Queued notes.txt") {
+		t.Fatalf("send output = %q", out)
+	}
+	var id string
+	eventually(t, func() bool {
+		for _, line := range strings.Split(mustCLI(t, b, "", "transfers"), "\n") {
+			if f := strings.Fields(line); len(f) >= 3 && f[2] == "pending" {
+				id = f[0]
+				return true
+			}
+		}
+		return false
+	})
+	mustCLI(t, b, "", "accept-file", id)
+
+	saved := filepath.Join(b[config.EnvHome], "downloads", "notes.txt")
+	eventually(t, func() bool {
+		got, err := os.ReadFile(saved)
+		return err == nil && string(got) == "file over ghostlink"
+	})
+	eventually(t, func() bool { return strings.Contains(mustCLI(t, a, "", "transfers"), "No transfers") })
+	if r := cli(context.Background(), b, "", "cancel", "ffffffff"); r.code == 0 {
+		t.Error("cancel of an unknown transfer succeeded")
+	}
+}
+
+func TestFormatTransferEvents(t *testing.T) {
+	info := ipc.TransferInfo{ID: "0123456789abcdef", Name: "pics", IsDir: true, Size: 3 << 20, Offset: 1 << 20, Direction: ipc.DirectionIn, Path: "/dl/pics"}
+	tests := []struct {
+		kind ipc.EventKind
+		want string
+	}{
+		{ipc.EventTransferOffer, "alice offers pics/ (3.0 MiB): `ghostlink accept-file 01234567`"},
+		{ipc.EventTransferProgress, "transfer 01234567 pics/: 33% of 3.0 MiB"},
+		{ipc.EventTransferDone, "received pics/ from alice: /dl/pics"},
+		{ipc.EventTransferFailed, "transfer 01234567 pics/ failed: "},
+		{ipc.EventTransferCancelled, "transfer 01234567 pics/ cancelled: "},
+	}
+	for _, tt := range tests {
+		if got := formatTransferEvent(tt.kind, info, "alice"); !strings.HasPrefix(got, tt.want) {
+			t.Errorf("formatTransferEvent(%v) = %q, want prefix %q", tt.kind, got, tt.want)
+		}
+	}
+	out := info
+	out.Direction = ipc.DirectionOut
+	if got := formatTransferEvent(ipc.EventTransferDone, out, "bob"); got != "sent pics/ to bob" {
+		t.Errorf("outgoing done = %q", got)
+	}
+	for n, want := range map[uint64]string{0: "0 B", 1023: "1023 B", 1536: "1.5 KiB", 5 << 30: "5.0 GiB"} {
+		if got := humanBytes(n); got != want {
+			t.Errorf("humanBytes(%d) = %q, want %q", n, got, want)
+		}
+	}
+	if progress(ipc.TransferInfo{}) != "-" {
+		t.Error("progress of an empty transfer")
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -13,8 +14,12 @@ import (
 	"github.com/hamonn/ghostlink/internal/discovery"
 	"github.com/hamonn/ghostlink/internal/ipc"
 	"github.com/hamonn/ghostlink/internal/storage"
+	"github.com/hamonn/ghostlink/internal/transfer"
 	"github.com/hamonn/ghostlink/internal/transport"
 )
+
+// stagingDirName holds packed outgoing directories, next to the database.
+const stagingDirName = "staging"
 
 // node is the unlocked state: identity, storage, transport and discovery.
 type node struct {
@@ -25,6 +30,8 @@ type node struct {
 	hub   *hub
 	log   *slog.Logger
 	chat  *chat.Service
+	files *transfer.Service
+	dl    *transfer.Downloads
 
 	ctx    context.Context // ends when the node closes
 	cancel context.CancelFunc
@@ -43,12 +50,26 @@ func startNode(id *crypto.Identity, opts Options, h *hub, log *slog.Logger) (*no
 	if err != nil {
 		return nil, err
 	}
+	dl, err := transfer.OpenDownloads(opts.Config.DownloadsDir)
+	if err != nil {
+		_ = store.Close()
+		return nil, err
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	n := &node{
-		self: id.NodeID(), id: id, store: store, hub: h, log: log,
+		self: id.NodeID(), id: id, store: store, dl: dl, hub: h, log: log,
 		ctx: ctx, cancel: cancel, pending: make(map[crypto.NodeID]*transport.Session),
 	}
 	n.chat = chat.New(chat.Config{Store: store.Chat, Notify: n.onChat, Logger: log})
+	autoAccept := opts.Config.AutoAcceptFiles
+	n.files = transfer.New(transfer.Config{
+		Store:      store.Transfers,
+		Downloads:  dl,
+		StagingDir: filepath.Join(filepath.Dir(opts.Paths.Database), stagingDirName),
+		AutoAccept: func(crypto.NodeID) bool { return autoAccept },
+		Notify:     n.onTransfer,
+		Logger:     log,
+	})
 	// Session handlers start from the transport's hook, not from the event
 	// channel, which drops events when full. runSession needs only ctx, wg
 	// and chat, all set above.
@@ -61,6 +82,7 @@ func startNode(id *crypto.Identity, opts Options, h *hub, log *slog.Logger) (*no
 	})
 	if err != nil {
 		cancel()
+		_ = dl.Close()
 		_ = store.Close()
 		return nil, err
 	}
@@ -101,6 +123,9 @@ func (n *node) close() {
 		n.log.Warn("transport close", "err", err)
 	}
 	n.wg.Wait()
+	if err := n.dl.Close(); err != nil {
+		n.log.Warn("downloads close", "err", err)
+	}
 	if err := n.store.Close(); err != nil {
 		n.log.Warn("storage close", "err", err)
 	}
@@ -213,6 +238,15 @@ func (n *node) runSession(s *transport.Session) {
 	})
 	n.wg.Go(func() { n.acceptStreams(ctx, s) })
 	n.wg.Go(func() { n.chatLink(ctx, s) })
+	n.wg.Go(func() {
+		n.files.Run(ctx, s.Peer(), func(ctx context.Context) (transfer.Conn, error) {
+			st, err := s.OpenStream(ctx, transport.StreamFile)
+			if err != nil {
+				return nil, err
+			}
+			return st, nil
+		})
+	})
 }
 
 func (n *node) acceptStreams(ctx context.Context, s *transport.Session) {
@@ -227,6 +261,12 @@ func (n *node) acceptStreams(ctx context.Context, s *transport.Session) {
 			n.wg.Go(func() {
 				if err := n.chat.Serve(ctx, peer, st); err != nil {
 					n.log.Debug("chat stream ended", "peer", peer.String(), "err", err)
+				}
+			})
+		case transport.StreamFile:
+			n.wg.Go(func() {
+				if err := n.files.Serve(ctx, peer, st); err != nil {
+					n.log.Debug("file stream ended", "peer", peer.String(), "err", err)
 				}
 			})
 		default:
@@ -300,4 +340,32 @@ func chatStatus(s storage.ChatStatus) string {
 		return ipc.StatusDelivered
 	}
 	return ipc.StatusFailed
+}
+
+var transferEvents = map[transfer.EventKind]ipc.EventKind{
+	transfer.EventOffered:   ipc.EventTransferOffer,
+	transfer.EventStarted:   ipc.EventTransferProgress,
+	transfer.EventProgress:  ipc.EventTransferProgress,
+	transfer.EventCompleted: ipc.EventTransferDone,
+	transfer.EventFailed:    ipc.EventTransferFailed,
+	transfer.EventCancelled: ipc.EventTransferCancelled,
+}
+
+// onTransfer publishes transfer activity to ipc subscribers.
+func (n *node) onTransfer(ev transfer.Event) {
+	info := transferInfo(ev.Info)
+	n.hub.publish(ipc.Event{
+		Kind: transferEvents[ev.Kind], Peer: info.Peer, Alias: n.alias(ev.Info.Peer), Transfer: &info,
+	})
+}
+
+func transferInfo(i transfer.Info) ipc.TransferInfo {
+	dir := ipc.DirectionIn
+	if i.Direction == storage.Outgoing {
+		dir = ipc.DirectionOut
+	}
+	return ipc.TransferInfo{
+		ID: hex.EncodeToString(i.ID[:]), Peer: i.Peer.String(), Direction: dir, Name: i.Name,
+		Size: i.Size, Offset: i.Offset, IsDir: i.IsDir, State: string(i.State), Reason: i.Reason, Path: i.Path,
+	}
 }
