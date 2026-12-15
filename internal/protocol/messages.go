@@ -3,6 +3,7 @@ package protocol
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 
 	"github.com/fxamacker/cbor/v2"
 )
@@ -197,6 +198,28 @@ func (m *FileCancel) Validate() error {
 	}
 	if len(m.Reason) > MaxCancelReason {
 		return fmt.Errorf("cancel reason exceeds %d bytes", MaxCancelReason)
+	}
+	return nil
+}
+
+// MaxEndpoints bounds the addresses in one Endpoints message.
+const MaxEndpoints = 16
+
+// Endpoints lists "host:port" addresses where the sender accepts
+// connections (MsgEndpoints, control stream, authenticated sessions only).
+type Endpoints struct {
+	Addrs []string `cbor:"1,keyasint"`
+}
+
+// Validate bounds the list and requires parsable addresses.
+func (m *Endpoints) Validate() error {
+	if len(m.Addrs) > MaxEndpoints {
+		return fmt.Errorf("%d endpoints exceed %d", len(m.Addrs), MaxEndpoints)
+	}
+	for _, a := range m.Addrs {
+		if _, err := netip.ParseAddrPort(a); err != nil {
+			return fmt.Errorf("endpoint %q: %w", a, err)
+		}
 	}
 	return nil
 }

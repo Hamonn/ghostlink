@@ -26,6 +26,7 @@ func TestMessagesCBORRoundTrip(t *testing.T) {
 		{"Hello untrusted", &Hello{}, &Hello{}},
 		{"PairConfirm", &PairConfirm{}, &PairConfirm{}},
 		{"FileCancel", &FileCancel{TransferID: id, Reason: "declined"}, &FileCancel{}},
+		{"Endpoints", &Endpoints{Addrs: []string{"203.0.113.5:4000", "[2001:db8::1]:4000"}}, &Endpoints{}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -25,6 +25,9 @@ const (
 	MsgPairConfirm MsgType = 0x0A
 	// MsgFileCancel declines or aborts a file transfer (either direction).
 	MsgFileCancel MsgType = 0x0B
+	// MsgEndpoints tells an authenticated peer where the sender can be
+	// reached (LAN and public addresses), for reconnecting later.
+	MsgEndpoints MsgType = 0x0C
 )
 
 var msgTypeNames = map[MsgType]string{
@@ -39,6 +42,7 @@ var msgTypeNames = map[MsgType]string{
 	MsgHello:        "Hello",
 	MsgPairConfirm:  "PairConfirm",
 	MsgFileCancel:   "FileCancel",
+	MsgEndpoints:    "Endpoints",
 }
 
 // Valid reports whether t is a message type known to this protocol version.
