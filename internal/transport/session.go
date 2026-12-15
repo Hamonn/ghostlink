@@ -228,6 +228,8 @@ func (s *Session) handleControl(fr protocol.Frame) error {
 			return err
 		}
 		s.markRemoteTrust()
+	case protocol.MsgEndpoints:
+		return s.handleEndpoints(fr)
 	default:
 		return fmt.Errorf("%w: %v on control stream", errProtocol, fr.Type)
 	}
@@ -261,6 +263,7 @@ func (s *Session) onAuthenticated() {
 	}
 	s.t.emit(Event{Kind: EventPeerAuthenticated, Peer: s.peer, Session: s})
 	s.t.mgr.ensureLoop(s.t.ctx, s.peer)
+	s.sendEndpoints()
 }
 
 // ConfirmSAS records that the user verified the SAS: the peer is stored in

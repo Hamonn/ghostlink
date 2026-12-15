@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/hamonn/ghostlink/internal/crypto"
+	"github.com/hamonn/ghostlink/internal/nat"
 	"github.com/hamonn/ghostlink/internal/storage"
 	"github.com/quic-go/quic-go"
 )
@@ -176,6 +177,10 @@ type Transport struct {
 	clientTLS *tls.Config
 	mgr       *manager
 	pending   handshakeLimiter
+	stun      *nat.Client
+
+	advMu      sync.RWMutex
+	advertised []netip.AddrPort // where we can be reached (LAN + public)
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -238,6 +243,8 @@ func New(cfg Config) (*Transport, error) {
 		maxUnverified:      cfg.MaxUnverified,
 		maxUnverifiedPerIP: cfg.MaxUnverifiedPerIP,
 	})
+	t.stun = nat.NewClient(qt)
+	t.spawn(t.readNonQUIC)
 	t.spawn(t.acceptLoop)
 	t.spawn(t.reconnectTrusted)
 	t.log.Info("transport listening", "addr", t.Addr(), "node", t.self.String())
@@ -352,6 +359,7 @@ func (t *Transport) dial(ctx context.Context, addr netip.AddrPort) (*Session, er
 	stop := context.AfterFunc(t.ctx, cancel)
 	defer stop()
 
+	t.punch(addr)
 	conn, err := t.qt.Dial(ctx, net.UDPAddrFromAddrPort(addr), t.clientTLS, quicConfig())
 	if err != nil {
 		if t.ctx.Err() != nil {

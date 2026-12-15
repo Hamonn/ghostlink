@@ -12,7 +12,11 @@ import (
 	"github.com/hamonn/ghostlink/internal/crypto"
 	"github.com/hamonn/ghostlink/internal/protocol"
 	"github.com/hamonn/ghostlink/internal/storage"
+	"github.com/pion/stun/v3"
 	"github.com/quic-go/quic-go"
+	"net"
+	"net/netip"
+	"slices"
 )
 
 const testTimeout = 10 * time.Second
@@ -431,4 +435,102 @@ func TestOnAuthenticatedHookRunsForEverySessionOnBothSides(t *testing.T) {
 			t.Fatalf("%s: OnAuthenticated not called", name)
 		}
 	}
+}
+
+func peerEndpoints(t *testing.T, n *node, peer crypto.NodeID) []string {
+	t.Helper()
+	p, err := n.store.Peers.Get(peer)
+	if err != nil {
+		return nil
+	}
+	out := make([]string, 0, len(p.Endpoints))
+	for _, e := range p.Endpoints {
+		out = append(out, e.String())
+	}
+	return out
+}
+
+func containsAll(have []string, want ...string) bool {
+	for _, w := range want {
+		if !slices.Contains(have, w) {
+			return false
+		}
+	}
+	return true
+}
+
+func TestAdvertisedEndpointsReachTrustedPeers(t *testing.T) {
+	a, b := newNode(t), newNode(t)
+	a.tr.SetAdvertised([]netip.AddrPort{
+		netip.MustParseAddrPort("203.0.113.7:5000"),
+		netip.MustParseAddrPort("192.168.1.9:5000"),
+		netip.MustParseAddrPort("127.0.0.1:5000"), // never shared: not reachable for anyone else
+		netip.MustParseAddrPort("224.0.0.1:5000"),
+	})
+
+	pairAndVerify(t, a, b)
+
+	waitUntil(t, func() bool {
+		return containsAll(peerEndpoints(t, b, a.id.NodeID()), "203.0.113.7:5000", "192.168.1.9:5000")
+	})
+	if got := peerEndpoints(t, b, a.id.NodeID()); slices.Contains(got, "127.0.0.1:5000") || slices.Contains(got, "224.0.0.1:5000") {
+		t.Fatalf("unusable endpoints stored: %v", got)
+	}
+
+	a.tr.SetAdvertised([]netip.AddrPort{netip.MustParseAddrPort("198.51.100.20:6000")}) // the public address changed
+	waitUntil(t, func() bool { return containsAll(peerEndpoints(t, b, a.id.NodeID()), "198.51.100.20:6000") })
+}
+
+func waitUntil(t *testing.T, ok func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(testTimeout)
+	for !ok() {
+		if time.Now().After(deadline) {
+			t.Fatal("condition not met in time")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestDiscoverPublicAddrUsesTheTransportSocket(t *testing.T) {
+	a := newNode(t)
+	mapped := netip.MustParseAddrPort("203.0.113.5:40000")
+	server := stunServer(t, mapped)
+
+	got, err := a.tr.DiscoverPublic(testCtx(t), []string{server.String()})
+
+	if err != nil || got != mapped {
+		t.Fatalf("DiscoverPublic() = %v, %v; want %v", got, err, mapped)
+	}
+}
+
+// stunServer answers Binding requests with mapped.
+func stunServer(t *testing.T, mapped netip.AddrPort) netip.AddrPort {
+	t.Helper()
+	conn, err := net.ListenUDP("udp", net.UDPAddrFromAddrPort(netip.MustParseAddrPort("127.0.0.1:0")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		buf := make([]byte, 1500)
+		for {
+			n, from, err := conn.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			req := &stun.Message{Raw: append([]byte(nil), buf[:n]...)}
+			if req.Decode() != nil || req.Type != stun.BindingRequest {
+				continue
+			}
+			resp, err := stun.Build(stun.NewTransactionIDSetter(req.TransactionID), stun.BindingSuccess,
+				&stun.XORMappedAddress{IP: mapped.Addr().AsSlice(), Port: int(mapped.Port())})
+			if err == nil {
+				_, _ = conn.WriteToUDP(resp.Raw, from)
+			}
+		}
+	}()
+	t.Cleanup(func() { _ = conn.Close(); <-done })
+	return netip.MustParseAddrPort(conn.LocalAddr().String())
 }

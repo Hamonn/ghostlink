@@ -136,6 +136,19 @@ func (m *manager) remove(s *Session) bool {
 	return true
 }
 
+// authenticated lists the live authenticated sessions.
+func (m *manager) authenticated() []*Session {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]*Session, 0, len(m.sessions))
+	for _, s := range m.sessions {
+		if s.State() == StateAuthenticated {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 func (m *manager) current(id crypto.NodeID) *Session {
 	m.mu.Lock()
 	defer m.mu.Unlock()
