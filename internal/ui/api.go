@@ -15,6 +15,8 @@ type API interface {
 	Peers(ctx context.Context) (ipc.PeersResult, error)
 	History(ctx context.Context, peer string) ([]ipc.ChatEntry, error)
 	Send(ctx context.Context, peer, text string) error
+	// SendFile queues the file or directory at path (absolute) for peer.
+	SendFile(ctx context.Context, peer, path string) (ipc.TransferInfo, error)
 	Transfers(ctx context.Context) ([]ipc.TransferInfo, error)
 	AcceptFile(ctx context.Context, id string) error
 	CancelTransfer(ctx context.Context, id string) error
@@ -52,6 +54,12 @@ func (a *IPCAPI) History(ctx context.Context, peer string) ([]ipc.ChatEntry, err
 
 func (a *IPCAPI) Send(ctx context.Context, peer, text string) error {
 	return a.c.Call(ctx, ipc.MethodSend, ipc.SendParams{Peer: peer, Text: text}, nil)
+}
+
+func (a *IPCAPI) SendFile(ctx context.Context, peer, path string) (ipc.TransferInfo, error) {
+	var r ipc.TransferInfo
+	err := a.c.Call(ctx, ipc.MethodSendFile, ipc.SendFileParams{Peer: peer, Path: path}, &r)
+	return r, err
 }
 
 func (a *IPCAPI) Transfers(ctx context.Context) ([]ipc.TransferInfo, error) {

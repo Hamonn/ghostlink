@@ -146,10 +146,13 @@ func (m Model) chatView() string {
 		rows = rows[len(rows)-room:]
 	}
 	prompt := "> " + Inline(string(m.input))
-	if m.typing {
+	switch {
+	case m.pathMode:
+		prompt = "file> " + Inline(string(m.pathInput)) + "█"
+	case m.typing:
 		prompt += "█"
-	} else {
-		prompt = dimStyle.Render(prompt + " (Enter to type)")
+	default:
+		prompt = dimStyle.Render(prompt + " (Enter to type, f to send a file)")
 	}
 	return "Chat with " + m.chatName + "\n\n" + strings.Join(rows, "\n") + "\n\n" + prompt
 }
@@ -205,6 +208,8 @@ func (m Model) help() string {
 	switch {
 	case m.modal != nil:
 		return "y confirm · n reject · esc later"
+	case m.pathMode:
+		return "type a file or folder path (~ = home) · Enter send · Esc cancel"
 	case m.typing:
 		return "Enter send · Esc stop typing · Ctrl+C quit"
 	}
@@ -215,7 +220,7 @@ func (m Model) help() string {
 	case tabTransfers:
 		return "↑/↓ select · a accept · c cancel · " + common
 	case tabChat:
-		return "Enter type · " + common
+		return "Enter type · f send file · " + common
 	}
 	return common
 }

@@ -622,6 +622,13 @@ func TestUIAPIAgainstDaemons(t *testing.T) {
 	if tr, err := api.Transfers(ctx); err != nil || len(tr) != 0 {
 		t.Fatalf("Transfers() = %+v, %v", tr, err)
 	}
+	src := filepath.Join(t.TempDir(), "from-tui.txt")
+	if err := os.WriteFile(src, []byte("tui"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := api.SendFile(ctx, "bob", src); err != nil || info.Name != "from-tui.txt" {
+		t.Fatalf("SendFile() = %+v, %v", info, err)
+	}
 	if clip, err := api.SetClipboard(ctx, nil); err != nil || clip.Available {
 		t.Fatalf("SetClipboard(nil) = %+v, %v", clip, err)
 	}

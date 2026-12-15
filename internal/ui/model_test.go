@@ -3,6 +3,8 @@ package ui
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -68,6 +70,9 @@ func (f *fakeAPI) Send(_ context.Context, peer, text string) error {
 	defer f.mu.Unlock()
 	f.history[peer] = append(f.history[peer], ipc.ChatEntry{Direction: ipc.DirectionOut, Text: text, Status: ipc.StatusPending, SentAt: time.Now()})
 	return nil
+}
+func (f *fakeAPI) SendFile(_ context.Context, peer, path string) (ipc.TransferInfo, error) {
+	return ipc.TransferInfo{ID: "cccc3333", Name: filepath.Base(path), Size: 9}, f.record("send-file " + peer + " " + path)
 }
 func (f *fakeAPI) Transfers(context.Context) ([]ipc.TransferInfo, error) {
 	return f.transfers, f.record("transfers")
@@ -592,5 +597,67 @@ func TestShortIsSafeAndRuneAware(t *testing.T) {
 	}
 	if got := short("ЖЖЖЖЖЖЖЖЖЖЖЖЖЖ"); got != "ЖЖЖЖЖЖЖЖЖЖЖЖ" {
 		t.Fatalf("short() = %q", got)
+	}
+}
+
+func TestSendFileFromChat(t *testing.T) {
+	api := newFake()
+	m := start(t, api)
+	m = drive(t, m, key(tea.KeyEnter), key(tea.KeyEsc)) // chat with bob, stop typing
+
+	m = drive(t, m, keys("f")...)
+	if !strings.Contains(view(m), "file>") {
+		t.Fatalf("no path prompt:\n%s", view(m))
+	}
+	m = drive(t, m, keys("/tmp/report.pdf")...)
+	m = drive(t, m, key(tea.KeyEnter))
+
+	if !api.called("send-file " + bobID + " /tmp/report.pdf") {
+		t.Fatalf("calls = %v", api.calls)
+	}
+	if !strings.Contains(view(m), "report.pdf") || strings.Contains(view(m), "file>") {
+		t.Errorf("after sending:\n%s", view(m))
+	}
+}
+
+func TestSendFileExpandsHomeAndRelativePaths(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skip("no home directory")
+	}
+	wd, _ := os.Getwd()
+	for _, tt := range []struct{ typed, want string }{
+		{"~/notes.txt", filepath.Join(home, "notes.txt")},
+		{"rel/x.bin", filepath.Join(wd, "rel/x.bin")},
+	} {
+		api := newFake()
+		m := start(t, api)
+		m = drive(t, m, key(tea.KeyEnter), key(tea.KeyEsc), keys("f")[0])
+		m = drive(t, m, keys(tt.typed)...)
+		drive(t, m, key(tea.KeyEnter))
+
+		if !api.called("send-file " + bobID + " " + tt.want) {
+			t.Errorf("%q: calls = %v, want %q", tt.typed, api.calls, tt.want)
+		}
+	}
+}
+
+func TestSendFilePromptCanBeCancelledAndShowsErrors(t *testing.T) {
+	api := newFake()
+	m := start(t, api)
+	m = drive(t, m, key(tea.KeyEnter), key(tea.KeyEsc), keys("f")[0])
+
+	m = drive(t, m, keys("/x")...)
+	m = drive(t, m, key(tea.KeyEsc))
+	if strings.Contains(view(m), "file>") || api.called("send-file "+bobID+" /x") {
+		t.Fatalf("Esc did not cancel:\n%s", view(m))
+	}
+
+	m = drive(t, m, keys("f")...)
+	api.failNext = errors.New("no such file")
+	m = drive(t, m, keys("/missing")...)
+	m = drive(t, m, key(tea.KeyEnter))
+	if !strings.Contains(view(m), "no such file") {
+		t.Fatalf("error not shown:\n%s", view(m))
 	}
 }

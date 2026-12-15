@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -56,6 +58,8 @@ type Model struct {
 	input              []rune
 	draft              string // last sent text, restored if sending fails
 	typing             bool
+	pathMode           bool // typing the path of a file to send in this chat
+	pathInput          []rune
 
 	transfers []ipc.TransferInfo
 	tselID    string // selected transfer, stable across refreshes
@@ -268,6 +272,9 @@ func (m Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.modal != nil {
 		return m.modalKey(k)
 	}
+	if m.pathMode {
+		return m.pathKey(k)
+	}
 	if m.typing {
 		return m.inputKey(k)
 	}
@@ -289,8 +296,11 @@ func (m Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case tabPeers:
 		return m.peersKey(k)
 	case tabChat:
-		if k.Type == tea.KeyEnter || k.String() == "i" {
+		switch {
+		case k.Type == tea.KeyEnter || k.String() == "i":
 			m.typing = m.chatPeer != ""
+		case k.String() == "f":
+			m.pathMode = m.chatPeer != ""
 		}
 	case tabTransfers:
 		return m.transfersKey(k)
@@ -409,6 +419,61 @@ func (m Model) inputKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, send
 	}
 	return m, nil
+}
+
+// pathKey edits the path of a file to send to the current chat peer.
+func (m Model) pathKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch k.Type {
+	case tea.KeyEsc:
+		m.pathMode, m.pathInput = false, nil
+	case tea.KeyBackspace:
+		if len(m.pathInput) > 0 {
+			m.pathInput = m.pathInput[:len(m.pathInput)-1]
+		}
+	case tea.KeySpace:
+		m.pathInput = appendInput(m.pathInput, ' ')
+	case tea.KeyRunes:
+		if !k.Alt {
+			for _, r := range k.Runes {
+				m.pathInput = appendInput(m.pathInput, r)
+			}
+		}
+	case tea.KeyEnter:
+		path, err := expandPath(string(m.pathInput))
+		if err != nil || path == "" || m.disconnected {
+			return m, nil
+		}
+		m.pathMode, m.pathInput = false, nil
+		peer, name := m.chatPeer, m.chatName
+		return m, func() tea.Msg {
+			info, err := m.api.SendFile(m.ctx, peer, path)
+			if err != nil {
+				return errMsg{err}
+			}
+			return doneMsg{
+				notice: fmt.Sprintf("queued %s (%s) for %s: progress on tab 3", transferName(info), humanBytes(info.Size), name),
+				then:   []tea.Cmd{m.loadTransfers()},
+			}
+		}
+	}
+	return m, nil
+}
+
+// expandPath resolves "~" to the home directory and makes the path absolute
+// (relative to where the UI was started), as the daemon requires.
+func expandPath(p string) (string, error) {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return "", nil
+	}
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		p = filepath.Join(home, strings.TrimPrefix(p, "~"))
+	}
+	return filepath.Abs(p)
 }
 
 // appendInput adds r to the line, turning line breaks and tabs into spaces
