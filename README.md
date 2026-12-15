@@ -5,8 +5,13 @@ written in Go. No accounts, no relay servers: devices pair once by comparing a
 few words, then talk directly over QUIC.
 
 > **Status: early development.** Pairing, chat, file transfer, clipboard
-> sync and a terminal UI work on a local network. Internet (NAT) traversal
-> is planned; see [the roadmap](docs/ROADMAP.md). The cryptography has not
+> sync and a terminal UI work on a local network. Over the internet, devices
+> find their public address with STUN and punch through NATs; this is new
+> and untested across real networks, and two devices both behind strict NATs
+> may still fail to connect (see [the roadmap](docs/ROADMAP.md)). STUN is on
+> by default (Google's and Cloudflare's public servers, which see only your
+> IP address); set `stun_servers: []` in the config to turn it off. The
+> cryptography has not
 > been independently audited. Do not rely on it for anything sensitive yet.
 
 ## What works today

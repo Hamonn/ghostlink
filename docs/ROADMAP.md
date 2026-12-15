@@ -1,6 +1,6 @@
 # GhostLink roadmap
 
-Status as of 2026-12-15. Stages 1–7 are done and on `main`; Stage 8 is next.
+Status as of 2026-12-15. Stages 1–8 are done and on `main`; Stage 9 is next.
 
 ## Decisions
 
@@ -31,8 +31,8 @@ Rules for every stage:
 | 5 | File and directory transfer with resume | Done |
 | 6 | Clipboard sync | Done |
 | 7 | Terminal UI | Done |
-| 8 | NAT traversal (internet) | **Next** |
-| 9 | Release hardening | Planned |
+| 8 | NAT traversal (internet) | Done (open items below) |
+| 9 | Release hardening | **Next** |
 
 ---
 
@@ -202,19 +202,40 @@ Open items:
 - Not yet tried in a range of real terminals (tests drive the model and run
   the command non-interactively).
 
-## Stage 8: NAT traversal (internet) — next
+## Stage 8: NAT traversal (internet) — done
 
-- UDP demux: run `pion/stun` on the transport's own socket via
-  `quic.Transport.ReadNonQUICPacket`/`WriteTo`, so the discovered public
-  mapping is the one QUIC uses.
-- STUN client in `internal/discovery` (configurable servers, periodic refresh)
-  fills `Invite.PublicAddr` and the node's endpoint set.
-- Hole punching: both sides probe each other's public endpoint and dial; the
-  existing duplicate-session resolution handles simultaneous dials.
-- PEX: new control-stream messages `MsgEndpoints` (0x0C) and
-  `MsgPunchRequest` (0x0D). Share only your own endpoints, and those of peer Y
-  only when the requester names Y and both ends already trust Y. No relay.
-- Tests: in-process NAT simulator (address-rewriting packet conn).
+- `internal/nat`: STUN client (`pion/stun/v3`) on the transport's own socket
+  (`quic.Transport.ReadNonQUICPacket`/`WriteTo`), so the reported mapping is
+  the one QUIC uses. Answers are accepted only from the queried server, by
+  transaction ID. `Routable` excludes private, loopback, link-local and
+  reserved ranges (100.64/10, 192.0.0/24, 198.18/15, 240/4, x.x.x.255).
+- Config `stun_servers` (default `stun.l.google.com:19302`,
+  `stun.cloudflare.com:3478`; `[]` turns it off). The servers learn only the
+  IP and port. The daemon re-checks every 5 min and drops a public address
+  after 2 failed checks in a row.
+- Hole punching: two STUN Binding indications precede every dial to an
+  internet address; reconnecting peers dial each other, so both NATs open.
+- `MsgEndpoints` (0x0C): the daemon advertises LAN + public addresses to
+  authenticated peers (again whenever they change). Received lists are honoured
+  only from authenticated peers (a list arriving during pairing is held until
+  then), capped at 16 entries of ≤ 64 bytes, and filtered: no zoned IPv6, no
+  ports < 1024, no reserved ranges, LAN addresses only from a peer that is on
+  our LAN. They are stored and used as reconnect candidates.
+- Invites carry the public address when it is internet-routable;
+  `ghostlink status` shows it.
+
+Open items (not done in this stage):
+- `MsgPunchRequest`: a mutual trusted peer telling both sides to dial each
+  other at once. Needed for first contact when both sides are behind
+  restrictive NATs.
+- Symmetric-NAT detection (compare two STUN servers' answers) and not
+  advertising a mapping that only works for one destination.
+- Pruning stored peer endpoints that keep failing; dialling candidates in
+  parallel instead of one after another.
+- Sending LAN addresses only to peers on the same network (today every
+  trusted peer learns them).
+- In-process NAT simulator test, and a real two-network test (e.g. a laptop
+  on a phone hotspot).
 
 ## Stage 9: Release hardening
 
@@ -231,7 +252,7 @@ Open items:
 | `spf13/cobra`, `go.yaml.in/yaml/v3`, `golang.org/x/term`, `mdp/qrterminal/v3`, `golang.org/x/sys` | 3 (added) |
 | `golang.design/x/clipboard` | 6 |
 | `charmbracelet/bubbletea`, `charmbracelet/lipgloss` | 7 |
-| `pion/stun` | 8 |
+| `pion/stun/v3` | 8 (added) |
 
 ## Trying it by hand
 
