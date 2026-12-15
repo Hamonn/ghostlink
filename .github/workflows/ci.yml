@@ -110,24 +110,8 @@ jobs:
           if sh scripts/install.sh --bogus; then exit 1; fi
       - name: install, upgrade and uninstall (Windows)
         if: runner.os == 'Windows'
-        shell: ${{ matrix.shell }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $dir = Join-Path $env:RUNNER_TEMP 'gl'
-          ./scripts/install.ps1 -InstallDir $dir
-          & (Join-Path $dir 'ghostlink.exe') --help | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw 'installed binary does not run' }
-          # Upgrade while the old binary is running: it must be renamed aside.
-          $p = Start-Process -FilePath (Join-Path $dir 'ghostlink.exe') -ArgumentList @('--home', (Join-Path $env:RUNNER_TEMP 'glhome'), 'daemon') -PassThru -WindowStyle Hidden
-          Start-Sleep -Seconds 2
-          ./scripts/install.ps1 -InstallDir $dir
-          if (-not (Test-Path (Join-Path $dir 'ghostlink.exe.old'))) { throw 'running binary was not moved aside' }
-          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
-          Start-Sleep -Seconds 1
-          if (-not (([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') -contains $dir)) { throw 'PATH not updated' }
-          ./scripts/install.ps1 -InstallDir $dir -Uninstall
-          if (Test-Path (Join-Path $dir 'ghostlink.exe')) { throw 'uninstall left the binary' }
-          if ((([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') -contains $dir)) { throw 'uninstall left the PATH entry' }
+        shell: pwsh
+        run: '& ${{ matrix.shell }} -NoProfile -ExecutionPolicy Bypass -File .github/ci/install-windows.ps1; exit $LASTEXITCODE'
 
   fuzz:
     runs-on: ubuntu-latest
