@@ -159,7 +159,7 @@ func (a *app) newPassphrase() ([]byte, error) {
 }
 
 func readPassphraseFile(path string) ([]byte, error) {
-	f, err := os.Open(path)
+	f, err := os.Open(path) // #nosec G304 -- a passphrase file the user named
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", EnvPassphraseFile, err)
 	}

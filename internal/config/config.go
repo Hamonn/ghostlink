@@ -173,7 +173,7 @@ func Load(p Paths) (Config, error) {
 }
 
 func readLimited(path string) ([]byte, error) {
-	f, err := os.Open(path)
+	f, err := os.Open(path) // #nosec G304 -- the config file path
 	if err != nil {
 		return nil, fmt.Errorf("config: open %s: %w", path, err)
 	}

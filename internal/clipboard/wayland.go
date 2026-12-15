@@ -149,7 +149,7 @@ type execRunner struct{}
 func (execRunner) Output(ctx context.Context, limit int64, name string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, cmdTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, name, args...)
+	cmd := exec.CommandContext(ctx, name, args...) // #nosec G204 -- callers pass the fixed wl-paste/wl-copy commands and arguments
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, err
@@ -174,7 +174,7 @@ func (execRunner) Output(ctx context.Context, limit int64, name string, args ...
 func (execRunner) Input(ctx context.Context, stdin []byte, name string, args ...string) error {
 	ctx, cancel := context.WithTimeout(ctx, cmdTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, name, args...)
+	cmd := exec.CommandContext(ctx, name, args...) // #nosec G204 -- callers pass the fixed wl-paste/wl-copy commands and arguments
 	cmd.Stdin = bytes.NewReader(stdin)
 	// No stdout/stderr pipes: wl-copy forks a child that keeps serving the
 	// selection and would hold pipes (and Wait) open.
@@ -182,7 +182,7 @@ func (execRunner) Input(ctx context.Context, stdin []byte, name string, args ...
 }
 
 func (execRunner) Lines(ctx context.Context, name string, args ...string) (<-chan struct{}, error) {
-	cmd := exec.CommandContext(ctx, name, args...)
+	cmd := exec.CommandContext(ctx, name, args...) // #nosec G204 -- callers pass the fixed wl-paste/wl-copy commands and arguments
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, err

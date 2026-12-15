@@ -39,7 +39,7 @@ func Listen(path string) (net.Listener, error) {
 		return nil, fmt.Errorf("ipc: create socket dir: %w", err)
 	}
 	if runtime.GOOS != "windows" {
-		if err := os.Chmod(dir, socketDirPerm); err != nil {
+		if err := os.Chmod(dir, socketDirPerm); err != nil { // #nosec G302 -- a directory: 0700 is owner-only
 			return nil, fmt.Errorf("ipc: restrict socket dir: %w", err)
 		}
 	}
@@ -67,7 +67,7 @@ func Listen(path string) (net.Listener, error) {
 }
 
 func acquireLock(path string) (*os.File, error) {
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, socketFilePerm)
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, socketFilePerm) // #nosec G304 -- our own lock file path from config
 	if err != nil {
 		return nil, fmt.Errorf("ipc: open lock file: %w", err)
 	}

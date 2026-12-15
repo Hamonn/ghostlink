@@ -680,9 +680,9 @@ func formatClipboardEvent(c ipc.ClipboardInfo, who string) string {
 		kind = "image"
 	}
 	if c.Direction == ipc.DirectionIn {
-		return fmt.Sprintf("clipboard from %s (%s, %s)", who, kind, humanBytes(uint64(c.Size)))
+		return fmt.Sprintf("clipboard from %s (%s, %s)", who, kind, humanBytes(uint64(max(c.Size, 0)))) // #nosec G115 -- clamped to >= 0
 	}
-	return fmt.Sprintf("clipboard sent to %s (%s, %s)", who, kind, humanBytes(uint64(c.Size)))
+	return fmt.Sprintf("clipboard sent to %s (%s, %s)", who, kind, humanBytes(uint64(max(c.Size, 0)))) // #nosec G115 -- clamped to >= 0
 }
 
 func tuiCmd(a *app) *cobra.Command {

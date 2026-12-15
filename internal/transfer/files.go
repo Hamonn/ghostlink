@@ -27,7 +27,7 @@ const (
 	maxNameBytes = 255
 	maxNumbered  = 9999
 
-	downloadsPerm = 0o755
+	downloadsPerm = 0o700
 	partialPerm   = 0o700
 	partFilePerm  = 0o600
 	finalFilePerm = 0o644
@@ -127,7 +127,7 @@ func (d *Downloads) OpenPart(id protocol.ID, offset uint64) (*os.File, uint64, e
 		_ = f.Close()
 		return nil, 0, fmt.Errorf("transfer: stat partial file: %w", err)
 	}
-	off := min(offset, uint64(fi.Size()))
+	off := min(offset, uint64(fi.Size())) // #nosec G115 -- file sizes are never negative
 	if off > math.MaxInt64 {
 		_ = f.Close()
 		return nil, 0, fmt.Errorf("transfer: offset %d too large", off)
@@ -275,5 +275,5 @@ func hashReader(r io.Reader) (protocol.Hash, uint64, error) {
 	if err != nil {
 		return protocol.Hash{}, 0, fmt.Errorf("transfer: hash: %w", err)
 	}
-	return protocol.Hash(h.Sum(nil)), uint64(n), nil
+	return protocol.Hash(h.Sum(nil)), uint64(n), nil // #nosec G115 -- io.Copy never returns a negative count
 }

@@ -58,7 +58,7 @@ func writeMessage(w io.Writer, v any) error {
 		return fmt.Errorf("%w: %d bytes", ErrMessageTooLarge, len(body))
 	}
 	buf := make([]byte, lengthPrefixSize, lengthPrefixSize+len(body))
-	binary.BigEndian.PutUint32(buf, uint32(len(body)))
+	binary.BigEndian.PutUint32(buf, uint32(len(body))) // #nosec G115 -- len(body) <= MaxMessageSize, checked above
 	buf = append(buf, body...)
 	clear(body)
 	_, err = w.Write(buf)

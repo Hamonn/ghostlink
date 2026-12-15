@@ -252,7 +252,7 @@ func (s *Service) Send(peer crypto.NodeID, src string) (Info, error) {
 }
 
 func (s *Service) queue(id protocol.ID, peer crypto.NodeID, name, payload string, isDir bool) (storage.Transfer, error) {
-	f, err := os.Open(payload)
+	f, err := os.Open(payload) // #nosec G304 -- a path the local user chose to send
 	if err != nil {
 		return storage.Transfer{}, fmt.Errorf("transfer: %w", err)
 	}
@@ -276,7 +276,7 @@ func (s *Service) pack(id protocol.ID, dir string) (string, error) {
 		return "", fmt.Errorf("transfer: staging dir: %w", err)
 	}
 	p := filepath.Join(s.cfg.StagingDir, hex.EncodeToString(id[:])+".tar.zst")
-	f, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, partFilePerm)
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, partFilePerm) // #nosec G304 -- hex-named file in our own staging dir
 	if err != nil {
 		return "", fmt.Errorf("transfer: staging file: %w", err)
 	}

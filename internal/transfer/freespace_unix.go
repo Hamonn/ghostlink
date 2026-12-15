@@ -10,5 +10,5 @@ func diskFree(dir string) (uint64, error) {
 	if err := unix.Statfs(dir, &st); err != nil {
 		return 0, err
 	}
-	return st.Bavail * uint64(st.Bsize), nil //nolint:gosec // Bsize is a positive block size
+	return st.Bavail * uint64(st.Bsize), nil // #nosec G115 -- Bsize is a positive block size
 }

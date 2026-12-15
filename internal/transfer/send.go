@@ -209,7 +209,7 @@ func (s *Service) stream(ctx context.Context, conn Conn, tr storage.Transfer, re
 		return fmt.Errorf("%w: %w", errSourceChanged, err)
 	}
 	defer f.Close()
-	if _, err := f.Seek(int64(tr.Offset), io.SeekStart); err != nil {
+	if _, err := f.Seek(int64(tr.Offset), io.SeekStart); err != nil { // #nosec G115 -- Offset <= Size (checked on FileAccept), Size comes from a local stat
 		return fmt.Errorf("%w: %w", errSourceChanged, err)
 	}
 	buf := make([]byte, s.cfg.ChunkSize)
@@ -227,7 +227,7 @@ func (s *Service) stream(ctx context.Context, conn Conn, tr storage.Transfer, re
 		if err := send(conn, protocol.MsgFileChunk, &protocol.FileChunk{TransferID: tr.ID, Offset: off, Data: buf[:n]}); err != nil {
 			return err
 		}
-		off += uint64(n)
+		off += uint64(n) // #nosec G115 -- Read never returns a negative count
 		if off-lastReport >= s.cfg.PersistEvery {
 			lastReport = off
 			info := infoOf(tr, StateActive)
