@@ -202,8 +202,12 @@ func (m *FileCancel) Validate() error {
 	return nil
 }
 
-// MaxEndpoints bounds the addresses in one Endpoints message.
-const MaxEndpoints = 16
+// MaxEndpoints bounds the addresses in one Endpoints message, and
+// maxEndpointLen each address string.
+const (
+	MaxEndpoints   = 16
+	maxEndpointLen = 64
+)
 
 // Endpoints lists "host:port" addresses where the sender accepts
 // connections (MsgEndpoints, control stream, authenticated sessions only).
@@ -217,6 +221,9 @@ func (m *Endpoints) Validate() error {
 		return fmt.Errorf("%d endpoints exceed %d", len(m.Addrs), MaxEndpoints)
 	}
 	for _, a := range m.Addrs {
+		if len(a) > maxEndpointLen {
+			return fmt.Errorf("endpoint of %d bytes exceeds %d", len(a), maxEndpointLen)
+		}
 		if _, err := netip.ParseAddrPort(a); err != nil {
 			return fmt.Errorf("endpoint %q: %w", a, err)
 		}

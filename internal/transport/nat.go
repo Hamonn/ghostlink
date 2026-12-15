@@ -2,12 +2,14 @@ package transport
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"slices"
 	"time"
 
 	"github.com/hamonn/ghostlink/internal/nat"
 	"github.com/hamonn/ghostlink/internal/protocol"
+	"github.com/hamonn/ghostlink/internal/storage"
 )
 
 // punchCount is how many hole-punch packets precede a dial to an internet
@@ -88,29 +90,82 @@ func (s *Session) sendEndpoints() {
 	}
 }
 
-// handleEndpoints records where an authenticated peer says it can be
-// reached, as reconnect candidates (persisted, and dialled right away).
+// handleEndpoints records where a peer says it can be reached, as
+// reconnect candidates (persisted; dialled after the next disconnect). Only
+// authenticated peers may steer our dialling: a list that arrives while the
+// session is still being verified (the peer confirmed the pairing just
+// before us) is kept and applied once it is authenticated.
 func (s *Session) handleEndpoints(fr protocol.Frame) error {
 	var m protocol.Endpoints
 	if err := protocol.Unmarshal(fr.Payload, &m); err != nil {
 		return err
 	}
 	if s.State() != StateAuthenticated {
-		return nil // only trusted peers may steer our dialling
+		s.mu.Lock()
+		s.earlyEndpoints = m.Addrs
+		s.mu.Unlock()
+		return nil
 	}
-	addrs := make([]netip.AddrPort, 0, len(m.Addrs))
-	for _, raw := range m.Addrs {
-		a, err := netip.ParseAddrPort(raw)
-		if err == nil && usableEndpoint(a) {
-			addrs = append(addrs, netip.AddrPortFrom(a.Addr().Unmap(), a.Port()))
+	s.applyEndpoints(m.Addrs)
+	return nil
+}
+
+// applyPendingEndpoints applies a list received before authentication.
+func (s *Session) applyPendingEndpoints() {
+	s.mu.Lock()
+	early := s.earlyEndpoints
+	s.earlyEndpoints = nil
+	s.mu.Unlock()
+	if early != nil {
+		s.applyEndpoints(early)
+	}
+}
+
+func (s *Session) applyEndpoints(raw []string) {
+	local := isLocal(s.remote.Addr())
+	addrs := make([]netip.AddrPort, 0, len(raw))
+	for _, r := range raw {
+		a, err := netip.ParseAddrPort(r)
+		if err != nil || !acceptEndpoint(a, local) {
+			continue
+		}
+		a = netip.AddrPortFrom(a.Addr().Unmap(), a.Port())
+		if !slices.Contains(addrs, a) {
+			addrs = append(addrs, a)
 		}
 	}
 	if len(addrs) == 0 {
-		return nil
+		return
 	}
 	if err := s.t.cfg.Peers.Touch(s.peer, time.Now(), addrs); err != nil {
-		s.t.log.Warn("record peer endpoints", "peer", s.peer.String(), "err", err)
+		if !errors.Is(err, storage.ErrNotFound) {
+			s.t.log.Warn("record peer endpoints", "peer", s.peer.String(), "err", err)
+		}
+		return // e.g. revoked meanwhile: not a peer to dial
 	}
 	s.t.mgr.addCandidates(s.peer, addrs)
-	return nil
+}
+
+// minEndpointPort rejects well-known service ports, so a peer cannot point
+// our dialling at ssh, DNS, NTP and the like.
+const minEndpointPort = 1024
+
+// acceptEndpoint decides whether to dial an address a peer gave us: a
+// routable internet address, or a LAN address only when the peer itself is
+// on our local network; never zoned, reserved or a low port.
+func acceptEndpoint(a netip.AddrPort, peerIsLocal bool) bool {
+	ip := a.Addr()
+	if ip.Zone() != "" || a.Port() < minEndpointPort || !usableEndpoint(a) || nat.Reserved(ip) {
+		return false
+	}
+	if nat.Routable(a) {
+		return true
+	}
+	return peerIsLocal && (ip.Unmap().IsPrivate() || ip.Unmap().IsLinkLocalUnicast())
+}
+
+// isLocal reports a peer address on our own network (or this machine).
+func isLocal(a netip.Addr) bool {
+	a = a.Unmap()
+	return a.IsPrivate() || a.IsLoopback() || a.IsLinkLocalUnicast()
 }

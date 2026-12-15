@@ -166,6 +166,7 @@ func TestRoutable(t *testing.T) {
 		"203.0.113.5:1": true, "8.8.8.8:53": true, "[2001:db8::1]:1": true,
 		"192.168.1.2:1": false, "10.0.0.1:1": false, "127.0.0.1:1": false,
 		"169.254.1.1:1": false, "[fe80::1]:1": false, "0.0.0.0:1": false,
+		"100.64.1.1:1": false, "240.0.0.1:1": false, "198.18.0.1:1": false, "8.8.8.255:1": false,
 	} {
 		if got := Routable(netip.MustParseAddrPort(addr)); got != want {
 			t.Errorf("Routable(%s) = %v, want %v", addr, got, want)
@@ -184,3 +185,24 @@ func TestResolveServerNames(t *testing.T) {
 		}
 	}
 }
+
+func TestHandleRequiresTheQueriedServer(t *testing.T) {
+	c := NewClient(&discard{})
+	server := netip.MustParseAddrPort("198.51.100.1:3478")
+	req, _ := stun.Build(stun.TransactionID, stun.BindingRequest)
+	answer := make(chan netip.AddrPort, 1)
+	c.waiting[req.TransactionID] = pending{server: server, answer: answer}
+	resp, _ := stun.Build(stun.NewTransactionIDSetter(req.TransactionID), stun.BindingSuccess,
+		&stun.XORMappedAddress{IP: net.IPv4(203, 0, 113, 5), Port: 4000})
+
+	if c.Handle(resp.Raw, netip.MustParseAddrPort("198.51.100.66:3478")) {
+		t.Fatal("answer from another host accepted")
+	}
+	if !c.Handle(resp.Raw, server) {
+		t.Fatal("answer from the queried server rejected")
+	}
+}
+
+type discard struct{}
+
+func (*discard) WriteTo(b []byte, _ net.Addr) (int, error) { return len(b), nil }

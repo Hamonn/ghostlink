@@ -61,11 +61,12 @@ type Session struct {
 	key     connKey
 	remote  netip.AddrPort
 
-	mu          sync.Mutex
-	state       State
-	localTrust  bool // we have the peer in trusted_peers
-	remoteTrust bool // the peer told us it trusts us
-	confirmSent bool // the peer has been told we trust it (Hello or PairConfirm)
+	mu             sync.Mutex
+	state          State
+	localTrust     bool     // we have the peer in trusted_peers
+	remoteTrust    bool     // the peer told us it trusts us
+	confirmSent    bool     // the peer has been told we trust it (Hello or PairConfirm)
+	earlyEndpoints []string // endpoints received before authentication
 
 	authCh    chan struct{} // closed on Authenticated
 	done      chan struct{} // closed on termination
@@ -264,6 +265,7 @@ func (s *Session) onAuthenticated() {
 	s.t.emit(Event{Kind: EventPeerAuthenticated, Peer: s.peer, Session: s})
 	s.t.mgr.ensureLoop(s.t.ctx, s.peer)
 	s.sendEndpoints()
+	s.applyPendingEndpoints()
 }
 
 // ConfirmSAS records that the user verified the SAS: the peer is stored in

@@ -41,9 +41,10 @@ type node struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
-	mu      sync.Mutex
-	pending map[crypto.NodeID]*transport.Session // awaiting our SAS confirmation
-	public  netip.AddrPort                       // from STUN; zero if unknown
+	mu         sync.Mutex
+	pending    map[crypto.NodeID]*transport.Session // awaiting our SAS confirmation
+	public     netip.AddrPort                       // from STUN; zero if unknown
+	advertised []netip.AddrPort                     // last list told to peers
 
 	localAddrs func() ([]Addr, error)
 }
@@ -100,10 +101,8 @@ func startNode(id *crypto.Identity, opts Options, h *hub, log *slog.Logger) (*no
 	n.tr = tr
 	n.localAddrs = opts.LocalAddrs
 	n.advertise()
-	if len(opts.Config.STUNServers) > 0 {
-		servers := slices.Clone(opts.Config.STUNServers)
-		n.wg.Go(func() { n.followPublicAddr(ctx, servers) })
-	}
+	servers := slices.Clone(opts.Config.STUNServers)
+	n.wg.Go(func() { n.followNetwork(ctx, servers) })
 	n.startClipboard(ctx, opts)
 	n.wg.Go(n.pump)
 	if opts.Config.MDNSEnabled() {
@@ -450,29 +449,46 @@ func (n *node) clipboardStatus(p ipc.ClipboardParams) (ipc.ClipboardStatus, erro
 	return ipc.ClipboardStatus{Available: true, Enabled: n.clip.Enabled(), Backend: n.clip.Backend()}, nil
 }
 
-// followPublicAddr learns this node's public address via STUN now and every
-// stunRefresh, re-advertising when it changes.
-func (n *node) followPublicAddr(ctx context.Context, servers []string) {
+// stunForget is how many failed checks in a row make us drop a public
+// address we can no longer confirm.
+const stunForget = 2
+
+// followNetwork re-checks, now and every stunRefresh, the public address
+// (via STUN, if servers are configured) and the LAN addresses, and tells
+// peers whenever where we can be reached has changed.
+func (n *node) followNetwork(ctx context.Context, servers []string) {
+	failures := 0
 	for {
-		addr, err := n.tr.DiscoverPublic(ctx, servers)
-		switch {
-		case err != nil && ctx.Err() == nil:
-			n.log.Info("public address unknown (STUN)", "err", err)
-		case err == nil:
-			n.mu.Lock()
-			changed := addr != n.public
-			n.public = addr
-			n.mu.Unlock()
-			if changed {
-				n.log.Info("public address", "addr", addr.String())
-				n.advertise()
+		if len(servers) > 0 {
+			addr, err := n.tr.DiscoverPublic(ctx, servers)
+			switch {
+			case err == nil:
+				failures = 0
+				n.setPublic(addr)
+			case ctx.Err() == nil:
+				failures++
+				n.log.Info("public address unknown (STUN)", "err", err)
+				if failures >= stunForget {
+					n.setPublic(netip.AddrPort{})
+				}
 			}
 		}
+		n.advertise()
 		select {
 		case <-ctx.Done():
 			return
 		case <-time.After(stunRefresh):
 		}
+	}
+}
+
+func (n *node) setPublic(addr netip.AddrPort) {
+	n.mu.Lock()
+	changed := addr != n.public
+	n.public = addr
+	n.mu.Unlock()
+	if changed && addr.IsValid() {
+		n.log.Info("public address", "addr", addr.String())
 	}
 }
 
@@ -492,5 +508,11 @@ func (n *node) advertise() {
 	if pub := n.publicAddr(); pub.IsValid() {
 		addrs = append(addrs, pub)
 	}
-	n.tr.SetAdvertised(addrs)
+	n.mu.Lock()
+	same := slices.Equal(addrs, n.advertised)
+	n.advertised = addrs
+	n.mu.Unlock()
+	if !same {
+		n.tr.SetAdvertised(addrs)
+	}
 }

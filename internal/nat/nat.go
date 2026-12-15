@@ -36,12 +36,17 @@ type Client struct {
 	timeout time.Duration
 
 	mu      sync.Mutex
-	waiting map[[stun.TransactionIDSize]byte]chan netip.AddrPort
+	waiting map[[stun.TransactionIDSize]byte]pending
+}
+
+type pending struct {
+	server netip.AddrPort
+	answer chan netip.AddrPort
 }
 
 // NewClient sends through send. Feed received non-QUIC packets to Handle.
 func NewClient(send Sender) *Client {
-	return &Client{send: send, timeout: defaultTimeout, waiting: make(map[[stun.TransactionIDSize]byte]chan netip.AddrPort)}
+	return &Client{send: send, timeout: defaultTimeout, waiting: make(map[[stun.TransactionIDSize]byte]pending)}
 }
 
 // Discover asks servers ("host:port") in order and returns the first
@@ -105,7 +110,7 @@ func (c *Client) ask(ctx context.Context, server netip.AddrPort) (netip.AddrPort
 	}
 	answer := make(chan netip.AddrPort, 1)
 	c.mu.Lock()
-	c.waiting[req.TransactionID] = answer
+	c.waiting[req.TransactionID] = pending{server: server, answer: answer}
 	c.mu.Unlock()
 	defer func() {
 		c.mu.Lock()
@@ -129,7 +134,7 @@ func (c *Client) ask(ctx context.Context, server netip.AddrPort) (netip.AddrPort
 
 // Handle takes a received non-QUIC packet. It reports whether the packet
 // was the answer to one of our requests (anything else is ignored).
-func (c *Client) Handle(pkt []byte, _ netip.AddrPort) bool {
+func (c *Client) Handle(pkt []byte, from netip.AddrPort) bool {
 	if !stun.IsMessage(pkt) {
 		return false
 	}
@@ -138,11 +143,13 @@ func (c *Client) Handle(pkt []byte, _ netip.AddrPort) bool {
 		return false
 	}
 	c.mu.Lock()
-	answer := c.waiting[m.TransactionID]
+	p, ok := c.waiting[m.TransactionID]
 	c.mu.Unlock()
-	if answer == nil {
+	// The answer must come from the server we asked.
+	if !ok || from.Addr().Unmap() != p.server.Addr().Unmap() || from.Port() != p.server.Port() {
 		return false
 	}
+	answer := p.answer
 	var xor stun.XORMappedAddress
 	if xor.GetFrom(m) != nil {
 		return false
@@ -173,5 +180,30 @@ func Punch(send Sender, addr netip.AddrPort) error {
 // opposed to loopback, link-local or private LAN addresses).
 func Routable(addr netip.AddrPort) bool {
 	a := addr.Addr().Unmap()
-	return a.IsGlobalUnicast() && !a.IsPrivate() && !a.IsLoopback() && !a.IsLinkLocalUnicast()
+	return a.IsGlobalUnicast() && !a.IsPrivate() && !a.IsLoopback() && !a.IsLinkLocalUnicast() && !Reserved(a)
+}
+
+// reserved ranges are not reachable across the internet as unicast hosts:
+// carrier-grade NAT, IETF protocol assignments, benchmarking, class E.
+// (The documentation ranges stay allowed: nothing answers there.)
+var reserved = []netip.Prefix{
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+}
+
+// Reserved reports special-purpose addresses no peer should be dialled at,
+// including IPv4 x.x.x.255 (often a directed broadcast).
+func Reserved(a netip.Addr) bool {
+	a = a.Unmap()
+	if a.Is4() && a.As4()[3] == 255 {
+		return true
+	}
+	for _, p := range reserved {
+		if p.Contains(a) {
+			return true
+		}
+	}
+	return false
 }

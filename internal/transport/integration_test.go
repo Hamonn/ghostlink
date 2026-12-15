@@ -534,3 +534,36 @@ func stunServer(t *testing.T, mapped netip.AddrPort) netip.AddrPort {
 	t.Cleanup(func() { _ = conn.Close(); <-done })
 	return netip.MustParseAddrPort(conn.LocalAddr().String())
 }
+
+func TestEndpointsFromTheSecondConfirmerAreKept(t *testing.T) {
+	a, b := newNode(t), newNode(t)
+	// pairAndVerify confirms on a first, so b authenticates second and its
+	// endpoints reach a while a is still verifying.
+	b.tr.SetAdvertised([]netip.AddrPort{netip.MustParseAddrPort("203.0.113.44:7000")})
+
+	pairAndVerify(t, a, b)
+
+	waitUntil(t, func() bool { return containsAll(peerEndpoints(t, a, b.id.NodeID()), "203.0.113.44:7000") })
+}
+
+func TestAcceptEndpoint(t *testing.T) {
+	tests := []struct {
+		addr  string
+		local bool
+		want  bool
+	}{
+		{"203.0.113.7:5000", false, true},
+		{"192.168.1.9:5000", true, true},
+		{"192.168.1.9:5000", false, false}, // a remote peer's LAN address is not ours to dial
+		{"203.0.113.7:22", false, false},
+		{"[2001:db8::1%eth0]:5000", false, false},
+		{"100.64.0.1:5000", false, false},
+		{"8.8.8.255:5000", false, false},
+		{"127.0.0.1:5000", true, false},
+	}
+	for _, tt := range tests {
+		if got := acceptEndpoint(netip.MustParseAddrPort(tt.addr), tt.local); got != tt.want {
+			t.Errorf("acceptEndpoint(%s, local=%v) = %v, want %v", tt.addr, tt.local, got, tt.want)
+		}
+	}
+}

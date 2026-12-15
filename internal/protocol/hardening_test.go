@@ -23,6 +23,7 @@ func TestUnmarshalRejectsWrongLengthOrMissingIdentifiers(t *testing.T) {
 		{"missing FileCancel ID", mustMarshal(t, map[int]string{2: "x"}), &FileCancel{}},
 		{"too many endpoints", mustMarshal(t, map[int][]string{1: make([]string, MaxEndpoints+1)}), &Endpoints{}},
 		{"unparsable endpoint", mustMarshal(t, map[int][]string{1: {"not-an-address"}}), &Endpoints{}},
+		{"overlong endpoint", mustMarshal(t, map[int][]string{1: {"1.2.3.4:5" + strings.Repeat(" ", 100)}}), &Endpoints{}},
 		{"overlong FileCancel reason", mustMarshal(t, map[int]any{1: bytes.Repeat([]byte{1}, 16), 2: strings.Repeat("x", MaxCancelReason+1)}), &FileCancel{}},
 		{"empty FileOffer name", mustMarshal(t, &FileOffer{TransferID: ID{1}, Hash: Hash{1}}), &FileOffer{}},
 	}
