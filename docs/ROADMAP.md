@@ -225,13 +225,17 @@ Open items:
   `ghostlink status` shows it.
 
 Open items (not done in this stage):
-- `MsgPunchRequest`: a mutual trusted peer telling both sides to dial each
-  other at once. Needed for first contact when both sides are behind
-  restrictive NATs.
+- First contact behind NATs: done by both sides running `pair` with each
+  other's invite at once (2026-12-16). `pair` dials all invite addresses in
+  parallel, accepts the other side's connection if its own dials fail, and
+  the higher node ID waits for the lower one's connection (which the
+  transport keeps), so both sides show the same words. Still open:
+  `MsgPunchRequest`, a mutual trusted peer telling both sides to dial at
+  once, so the users do not have to time it.
 - Symmetric-NAT detection (compare two STUN servers' answers) and not
   advertising a mapping that only works for one destination.
-- Pruning stored peer endpoints that keep failing; dialling candidates in
-  parallel instead of one after another.
+- Pruning stored peer endpoints that keep failing; dialling reconnect
+  candidates in parallel (pairing already dials in parallel).
 - Sending LAN addresses only to peers on the same network (today every
   trusted peer learns them).
 - In-process NAT simulator test, and a real two-network test (e.g. a laptop

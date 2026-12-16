@@ -112,6 +112,11 @@ func (s *Session) SAS() crypto.SAS { return s.sas }
 // RemoteAddr returns the peer's UDP address.
 func (s *Session) RemoteAddr() netip.AddrPort { return s.remote }
 
+// Outgoing reports whether this node opened the connection. Of two
+// connections between the same nodes, the one opened by the lower node ID
+// survives (see keepNew).
+func (s *Session) Outgoing() bool { return s.key.dialer == s.t.self }
+
 // Done is closed when the session ends.
 func (s *Session) Done() <-chan struct{} { return s.done }
 

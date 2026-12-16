@@ -72,6 +72,7 @@ func newHome(t *testing.T, withIdentity bool) config.Paths {
 
 type testNode struct {
 	paths config.Paths
+	d     *Daemon
 	c     *ipc.Client
 	stop  func()
 }
@@ -122,7 +123,7 @@ func startConfigured(t *testing.T, paths config.Paths, clip func() (clipboard.Ba
 		t.Fatalf("Dial() error = %v", err)
 	}
 	stopped := false
-	n := &testNode{paths: paths, c: c}
+	n := &testNode{paths: paths, d: d, c: c}
 	n.stop = func() {
 		if stopped {
 			return
@@ -765,5 +766,77 @@ func TestPublicAddressFromSTUNReachesStatusInviteAndPeers(t *testing.T) {
 			t.Fatalf("b never learned a's public endpoint: %+v", peers.Trusted)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// Two devices behind NATs can only meet if both dial at once: each pairs
+// with the other's invite at the same moment. Both must end up with one
+// verified pairing, whichever connection wins.
+func TestSimultaneousPairingFromBothSides(t *testing.T) {
+	a, b := start(t, newHome(t, true)), start(t, newHome(t, true))
+	aStatus, bStatus := a.unlock(t), b.unlock(t)
+	aEvents, bEvents := a.events(t), b.events(t)
+	var aInv, bInv ipc.InviteResult
+	a.call(t, ipc.MethodInvite, nil, &aInv)
+	b.call(t, ipc.MethodInvite, nil, &bInv)
+
+	type outcome struct {
+		res ipc.PairResult
+		err error
+	}
+	aDone, bDone := make(chan outcome, 1), make(chan outcome, 1)
+	go func() {
+		var r ipc.PairResult
+		err := a.c.Call(context.Background(), ipc.MethodPair, ipc.PairParams{Invite: bInv.Invite, Addr: bStatus.ListenAddr}, &r)
+		aDone <- outcome{r, err}
+	}()
+	go func() {
+		var r ipc.PairResult
+		err := b.c.Call(context.Background(), ipc.MethodPair, ipc.PairParams{Invite: aInv.Invite, Addr: aStatus.ListenAddr}, &r)
+		bDone <- outcome{r, err}
+	}()
+	aRes, bRes := <-aDone, <-bDone
+
+	if aRes.err != nil || bRes.err != nil {
+		t.Fatalf("pair errors: a = %v, b = %v", aRes.err, bRes.err)
+	}
+	if aRes.res.SAS.Digits != bRes.res.SAS.Digits {
+		t.Fatalf("the two sides see different words: a %+v, b %+v", aRes.res.SAS, bRes.res.SAS)
+	}
+	a.call(t, ipc.MethodConfirm, ipc.PeerRef{Peer: bStatus.NodeID, Alias: "bob", SAS: &aRes.res.SAS}, nil)
+	b.call(t, ipc.MethodConfirm, ipc.PeerRef{Peer: aStatus.NodeID, Alias: "alice", SAS: &bRes.res.SAS}, nil)
+
+	waitEvent(t, aEvents, ipc.EventPeerAuthenticated, bStatus.NodeID)
+	waitEvent(t, bEvents, ipc.EventPeerAuthenticated, aStatus.NodeID)
+}
+
+// An invite lists addresses from another network (unreachable here) before
+// the one that works; pair must not wait for each of them to time out,
+// or two devices pairing at once over the internet never meet.
+func TestPairDialsInviteAddressesInParallel(t *testing.T) {
+	a, b := start(t, newHome(t, true)), start(t, newHome(t, true))
+	a.unlock(t)
+	bStatus := b.unlock(t)
+	var bInv ipc.InviteResult
+	b.call(t, ipc.MethodInvite, nil, &bInv)
+	inv, err := invite.Parse(bInv.Invite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := a.d.unlocked()
+	if err != nil {
+		t.Fatal(err)
+	}
+	blackhole := netip.MustParseAddrPort("192.0.2.1:9") // TEST-NET: never answers
+	targets := []netip.AddrPort{blackhole, netip.MustParseAddrPort(bStatus.ListenAddr)}
+
+	began := time.Now()
+	s, _, err := n.dialInvite(context.Background(), inv, targets)
+
+	if err != nil || s == nil || s.Peer() != inv.NodeID {
+		t.Fatalf("dialInvite() = %v, %v; want b's session", s, err)
+	}
+	if took := time.Since(began); took > 3*time.Second {
+		t.Fatalf("dialInvite took %v: it waited for the unreachable address", took)
 	}
 }

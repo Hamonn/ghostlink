@@ -1,11 +1,14 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"errors"
 	"fmt"
 	"net/netip"
+	"sync"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -118,40 +121,150 @@ func (n *node) pair(ctx context.Context, p ipc.PairParams) (ipc.PairResult, erro
 		return ipc.PairResult{}, err
 	}
 
-	// A wrong node at one address (e.g. a reassigned DHCP lease) is never
-	// trusted, but the invite's other addresses are still tried.
-	var lastErr, mismatch error
-	for _, ap := range targets {
-		s, err := n.tr.Dial(ctx, ap)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		if s.Peer() != inv.NodeID || s.PeerKey() != inv.PublicKey {
-			if s.State() != transport.StateAuthenticated { // never drop a trusted peer's live session
-				_ = s.Close()
-			}
-			mismatch = fmt.Errorf("%w: %s answered at %s, invite is for %s", ipc.ErrUnexpectedPeer, s.Peer(), ap, inv.NodeID)
-			continue
-		}
-		trusted := n.trusted(inv.NodeID)
-		if !trusted {
-			n.setPending(s)
-		}
-		return ipc.PairResult{
-			Peer:           inv.NodeID.String(),
-			Remote:         s.RemoteAddr().String(),
-			SAS:            sasInfo(s.SAS()),
-			AlreadyTrusted: trusted,
-		}, nil
+	s, internet, dialErr := n.dialInvite(ctx, inv, targets)
+	if s == nil {
+		// Two devices behind NATs meet by both running pair at once: our own
+		// dials may all fail while the other side's connection gets through.
+		s = n.awaitPeerSession(ctx, inv, pairSettleInternet)
 	}
-	if err := ctx.Err(); err != nil {
-		return ipc.PairResult{}, err
+	if s == nil {
+		if err := ctx.Err(); err != nil {
+			return ipc.PairResult{}, err
+		}
+		return ipc.PairResult{}, dialErr
+	}
+	s = n.settlePairing(ctx, inv, s, internet)
+
+	trusted := n.trusted(inv.NodeID)
+	if !trusted {
+		n.setPending(s)
+	}
+	return ipc.PairResult{
+		Peer:           inv.NodeID.String(),
+		Remote:         s.RemoteAddr().String(),
+		SAS:            sasInfo(s.SAS()),
+		AlreadyTrusted: trusted,
+	}, nil
+}
+
+// How long pair waits for the other side's connection when both sides pair
+// at once: over the internet the two dials can finish seconds apart.
+const (
+	pairSettleLAN      = 500 * time.Millisecond
+	pairSettleInternet = 5 * time.Second
+	pairPoll           = 50 * time.Millisecond
+)
+
+// dialInvite dials every target at once, so unreachable addresses (another
+// network's LAN) do not delay the one that works. It returns the peer's
+// session, whether a winning address was on the internet, and otherwise
+// the most telling error. A wrong node at an address (e.g. a reassigned
+// DHCP lease) is never trusted.
+func (n *node) dialInvite(ctx context.Context, inv invite.Invite, targets []netip.AddrPort) (*transport.Session, bool, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type result struct {
+		ap  netip.AddrPort
+		s   *transport.Session
+		err error
+	}
+	results := make(chan result, len(targets))
+	var wg sync.WaitGroup
+	for _, ap := range targets {
+		wg.Go(func() {
+			s, err := n.tr.Dial(ctx, ap)
+			results <- result{ap, s, err}
+		})
+	}
+	go func() { wg.Wait(); close(results) }()
+
+	var lastErr, mismatch error
+	internet := false
+	found := false
+	for r := range results {
+		switch {
+		case r.err != nil:
+			lastErr = r.err
+		case r.s.Peer() != inv.NodeID || r.s.PeerKey() != inv.PublicKey:
+			if r.s.State() != transport.StateAuthenticated { // never drop a trusted peer's live session
+				_ = r.s.Close()
+			}
+			mismatch = fmt.Errorf("%w: %s answered at %s, invite is for %s", ipc.ErrUnexpectedPeer, r.s.Peer(), r.ap, inv.NodeID)
+		default:
+			found = true
+			internet = internet || nat.Routable(r.ap)
+			cancel() // the other addresses are no longer needed
+		}
+	}
+	// Every dial has returned. Parallel successes replace each other, so the
+	// session to use is whichever the transport kept.
+	if found {
+		if s, ok := n.tr.Session(inv.NodeID); ok && s.PeerKey() == inv.PublicKey {
+			return s, internet, nil
+		}
 	}
 	if mismatch != nil {
-		return ipc.PairResult{}, mismatch
+		return nil, false, mismatch
 	}
-	return ipc.PairResult{}, fmt.Errorf("%w: %w", ipc.ErrUnreachable, lastErr)
+	if lastErr == nil {
+		lastErr = errors.New("no address to dial")
+	}
+	return nil, false, fmt.Errorf("%w: %w", ipc.ErrUnreachable, lastErr)
+}
+
+// awaitPeerSession waits up to d for a connection from the invite's node.
+func (n *node) awaitPeerSession(ctx context.Context, inv invite.Invite, d time.Duration) *transport.Session {
+	deadline := time.NewTimer(d)
+	defer deadline.Stop()
+	tick := time.NewTicker(pairPoll)
+	defer tick.Stop()
+	for {
+		if s, ok := n.tr.Session(inv.NodeID); ok && s.PeerKey() == inv.PublicKey && s.State() != transport.StateClosed {
+			return s
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-deadline.C:
+			return nil
+		case <-tick.C:
+		}
+	}
+}
+
+// settlePairing makes both sides show the words of the same connection. When
+// both sides pair at once there are two connections, and the transport keeps
+// the one opened by the lower node ID. As the higher node, our own connection
+// may still be replaced, so wait a moment for the other side's before showing
+// any words. The lower node's own connection always wins: no wait.
+func (n *node) settlePairing(ctx context.Context, inv invite.Invite, s *transport.Session, internet bool) *transport.Session {
+	if !s.Outgoing() || bytes.Compare(n.self[:], inv.NodeID[:]) < 0 || n.trusted(inv.NodeID) {
+		return s
+	}
+	d := pairSettleLAN
+	if internet {
+		d = pairSettleInternet
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return s
+		case <-timer.C:
+			return s
+		case <-s.Done():
+			// Replaced (or closed): use whatever connection survived.
+			next := n.awaitPeerSession(ctx, inv, pairSettleLAN)
+			if next == nil {
+				return s
+			}
+			s = next
+			if !s.Outgoing() {
+				return s // the lower node's connection: final
+			}
+		}
+	}
 }
 
 func pairTargets(inv invite.Invite, override string) ([]netip.AddrPort, error) {

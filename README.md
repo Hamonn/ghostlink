@@ -295,6 +295,22 @@ and answer `y` on both only if the words and digits are identical. If they
 differ, answer `n`: someone is in between. You pair each pair of devices only once; after that they
 reconnect by themselves.
 
+**Pairing over the internet** (the devices are on different networks, for
+example one on a phone hotspot): home routers and mobile networks usually
+let a connection in only after the device behind them has sent something
+out. So *both* devices have to reach out at the same moment:
+
+1. Run `ghostlink invite` on **both** devices and send each invite to the
+   other device.
+2. Run `ghostlink pair '<the other device's invite>'` on both devices,
+   within about five seconds of each other.
+3. Both show the same words; answer `y` on both if they match.
+
+Once paired, devices reconnect over the internet by themselves. This works
+with most home routers and mobile networks; it cannot work when both sides
+are behind a "symmetric" NAT, which gives every destination a different
+port (some corporate and carrier networks).
+
 **2. Talk.**
 
 ```sh
