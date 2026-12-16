@@ -134,6 +134,11 @@ func (n *node) pair(ctx context.Context, p ipc.PairParams) (ipc.PairResult, erro
 		return ipc.PairResult{}, dialErr
 	}
 	s = n.settlePairing(ctx, inv, s, internet)
+	if s.State() == transport.StateClosed {
+		// Closed while we waited for the other side's connection, with
+		// nothing to replace it: the other device said no (or went away).
+		return ipc.PairResult{}, fmt.Errorf("%w: the other device rejected or dropped the pairing", ipc.ErrUnreachable)
+	}
 
 	trusted := n.trusted(inv.NodeID)
 	if !trusted {
